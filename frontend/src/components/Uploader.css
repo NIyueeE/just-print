@@ -72,6 +72,12 @@
   background: var(--color-danger-soft);
 }
 
+/* 整块可点击：悬停时给出反馈。上传/转换中保持各自的状态色，拖拽时让位给拖拽态。 */
+.uploader__dropzone[data-phase='empty']:not([data-dragging='true']):hover,
+.uploader__dropzone[data-phase='selected']:not([data-dragging='true']):hover {
+  border-color: var(--color-text);
+}
+
 .uploader__dropzone[data-dragging='true'] {
   background: var(--color-warning-soft);
   border-color: var(--color-interactive);

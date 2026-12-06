@@ -269,7 +269,7 @@ impl McpServer {
 
     /// 提交打印任务。
     #[tool(
-        description = "把已上传的文件提交到绑定设备打印。file_id 来自上传接口的返回；options 的键和值必须来自 get_device。相同 file_id 与选项在 10 分钟内重复调用会回放同一个任务、不会重复出纸；需要多份请用 copies 选项。"
+        description = "把已上传的文件提交到绑定设备打印。file_id 来自上传接口的返回；options 的键和值必须来自 get_device。相同 file_id 与选项在幂等保留期内重复调用会回放同一个任务、不会重复出纸；需要多份请用 copies 选项。"
     )]
     async fn print_document(
         &self,
@@ -293,8 +293,9 @@ impl McpServer {
             .get("idempotency-replayed")
             .and_then(|value| value.to_str().ok())
             .is_some_and(|value| value.eq_ignore_ascii_case("true"));
+        let minutes = self.state.config.idempotency_ttl.as_secs() / 60;
         let note =
-            replayed.then(|| "这次回放了 10 分钟内相同内容的提交，没有重复出纸。".to_string());
+            replayed.then(|| format!("这次回放了 {minutes} 分钟内相同内容的提交，没有重复出纸。"));
         Ok(Json(PrintView {
             job_id: accepted.job_id,
             device: accepted.printer_id,

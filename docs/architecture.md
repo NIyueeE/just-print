@@ -82,7 +82,8 @@ just-print/
   打印机按型号优先匹配厂商 PPD，找不到才回落到通用 PCL；硬件相关的可安装选项
   （如双面器）由 `JUST_PRINT_USB_OPTIONS` 声明，能力仍以 CUPS 上报的 IPP 属性为准。
 - IPP 层的超时、连接与协议错误被映射为 `503 service_unavailable` /
-  `504 gateway_timeout` / `502 bad_gateway`，而不是笼统的 500。
+  `504 gateway_timeout` / `502 bad_gateway`，而不是笼统的 500。CUPS 返回
+  `server-error-busy` 这类 RFC 8011 定义为「稍后重试」的状态码同样映射为 `503`。
 
 ## 幂等与失败语义
 
@@ -94,18 +95,23 @@ just-print/
   （`JUST_PRINT_IDEMPOTENCY_WAIT_SECS`，默认 15 秒）才返回 `409` +
   `Retry-After`。直接返回冲突会让用户在幂等键 TTL 内彻底提交不上去。
 - 打印提交在独立任务中执行，生命周期与客户端连接无关：客户端断开不会取消已经
-  受理的 `Print-Job`，幂等键仍会落到「已完成（成功）或已放弃（失败）」的终态。
-- 提交时把幂等键的短标记写入 IPP `job-name`（`<文件名> [xxxxxxxx]`）。若
-  `Print-Job` 超时/连接失败（响应可能已丢失），后端会先按标记 `Get-Jobs`
-  对账找回任务，再决定是否允许重试，避免重复出纸。
+  受理的 `Print-Job`，幂等键仍会落到「已完成（成功）、已放弃（失败）或结果未知」
+  的终态。
+- 提交时把幂等键的短标记写在 IPP `job-name` 的最前面（`[xxxxxxxx] <文件名>`，
+  截断到 255 字节后标记仍在）。`Print-Job` 超时、连接失败或响应无法解析时
+  （任务可能已创建），后端按标记 `Get-Jobs` 对账：找到任务就回放它；确认没有
+  任务才允许重试；对账查询本身也失败时幂等键停在「结果未知」，同键重试先对账
+  而不是直接再次提交。
 - 应用层不做自动重试；用户手动重试时复用同一幂等键（前端负责保持键稳定）。
 - 队列由 CUPS 管理；打印机离线时任务按 CUPS 策略排队或挂起。取消通过
   `DELETE /api/jobs/{id}`。
 - 上传文件存放在容器内 `/tmp/just-print`，使用引用计数 + TTL 清理，并受
-  `JUST_PRINT_MAX_TEMP_BYTES` 总量限制；预览的引用会保持到响应流结束。被中断的
-  上传（客户端断开、请求超时）由上传守卫就地删除半成品，转换模块的 RAII 守卫
-  回收 `LibreOffice` profile、中间 HTML 与未完成 PDF，后台清理任务再按 mtime
-  兜底回收未登记残留。服务重启后临时文件丢失，CUPS 已接收的任务仍在其 spool 中。
+  `JUST_PRINT_MAX_TEMP_BYTES` 总量与条数上限（16384）限制；预览的引用会保持到
+  响应流结束。需要转换的上传先取得转换槽再落盘，排队中的请求不会在临时目录里
+  留下源文件。被中断的上传（客户端断开、请求超时）由上传守卫就地删除半成品，
+  转换模块的 RAII 守卫回收 `LibreOffice` profile、中间 HTML 与未完成 PDF，后台
+  清理任务再按 mtime 兜底回收未登记残留。服务重启后临时文件丢失，CUPS 已接收的
+  任务仍在其 spool 中。
 - 停机时先停止 HTTP 接入，再在 `JUST_PRINT_SHUTDOWN_TIMEOUT_SECS` 内等待已被
   受理、但客户端已断开的打印提交完成幂等收尾，避免滚动更新留下结果未知的任务。
 

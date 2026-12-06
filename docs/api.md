@@ -46,8 +46,8 @@
 | `idempotency_conflict` | 409 | 幂等键正在处理或已用于不同请求；附 `Retry-After` |
 | `invalid_controls` | 400 | 选项不是打印机选项目录中的合法值 |
 | `bad_gateway` | 502 | CUPS 返回无法处理的响应 |
-| `service_unavailable` | 503 | CUPS 暂时不可达；附 `Retry-After` |
-| `gateway_timeout` | 504 | CUPS 响应超时 |
+| `service_unavailable` | 503 | CUPS 暂时不可达或繁忙；附 `Retry-After` |
+| `gateway_timeout` | 504 | CUPS 响应超时；附 `Retry-After` |
 | `internal` | 500 | 其它内部错误 |
 
 ## 健康检查与就绪
@@ -60,8 +60,10 @@
 ## POST /api/files
 
 `multipart/form-data`，字段名为 `file`，最大 64 MiB（可由
-`JUST_PRINT_MAX_UPLOAD_BYTES` 调整）。请求体流式落盘，不会整体读入内存；
-并发上传数由 `JUST_PRINT_UPLOAD_SLOTS` 限制。
+`JUST_PRINT_MAX_UPLOAD_BYTES` 调整，恰好等于上限的文件也会被接受）。请求体
+流式落盘，不会整体读入内存（Markdown 渲染时例外，它需要整体读入）；并发上传
+数由 `JUST_PRINT_UPLOAD_SLOTS` 限制，需要转换的格式先取得转换槽再落盘，排队
+中的请求不会在临时目录里留下源文件。
 
 支持扩展名与镜像内置 LibreOffice 注册的 `IMPORT` 过滤器一致，另加
 Markdown 与纯文本。完整列表由 `GET /api/formats` 返回，客户端不硬编码。
@@ -185,6 +187,8 @@ HTML 一律转义）再转换；其它格式由镜像内置 LibreOffice 转换�
 `options` 可省略；提供时每个键必须来自 `/api/printers` 返回的选项目录，值必须
 是该选项的合法取值，否则 `400 invalid_controls`。
 
+请求体上限 64 KiB，超出返回 `413 payload_too_large`。
+
 ### 幂等性
 
 打印是物理副作用，因此**强烈建议**携带标准 `Idempotency-Key` 请求头（建议使用
@@ -192,7 +196,8 @@ UUID）：
 
 - 同一键 + 相同负载在保留期（默认 10 分钟，`JUST_PRINT_IDEMPOTENCY_TTL_SECS`）
   内只产生一个 CUPS 任务；后续请求回放首次响应，并带
-  `Idempotency-Replayed: true`。
+  `Idempotency-Replayed: true`。最多同时保留 1024 个键，写满后淘汰最早的
+  已完成条目，被淘汰的键再次请求会按新提交处理。
 - 同一键 + 不同负载返回 `409 idempotency_conflict`。
 - 同一键 + 相同负载且首次请求仍在处理中时，服务端会在
   `JUST_PRINT_IDEMPOTENCY_WAIT_SECS`（默认 15 秒）内等待它结束：首次请求成功则
@@ -201,8 +206,11 @@ UUID）：
 - **客户端断开不会让提交消失**：`Print-Job` 已受理后即使连接中断（浏览器超时、
   页面挂久后连接失效、关闭标签页），服务端仍会把任务提交完并把结果写入幂等键，
   后续同键重试回放同一个 CUPS 任务，不会重复出纸，也不会一直冲突。
-- 提交超时或连接失败时，服务端会用写入 `job-name` 的唯一标记在 CUPS 中找回
-  已创建的任务，避免重复出纸。
+- 提交超时、连接失败或响应无法解析时（任务可能已经创建），服务端会用写入
+  `job-name` 的唯一标记在 CUPS 中找回已创建的任务，避免重复出纸。
+- 对账查询本身也失败时（CUPS 过载时两者会一起失败），幂等键不会被放弃：
+  后续同键请求先用原标记对账，确认 CUPS 中没有对应任务后才重新提交。这段
+  期间返回 `502` / `503` / `504`，按上面的规则用同一个键重试即可。
 - 不携带该头时每次请求都会创建一个新任务。
 
 成功（`202 Accepted`）：

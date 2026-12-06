@@ -30,11 +30,24 @@ async fn api_fallback() -> AppError {
     AppError::NotFound
 }
 
+/// JSON 请求体上限：打印请求只有几个 id 与选项。
+const JSON_BODY_LIMIT: usize = 64 * 1024;
+/// multipart 包装（boundary、字段头）的余量；文件大小本身由 `write_field` 统计。
+const MULTIPART_HEADROOM: usize = 64 * 1024;
+
 /// `/api` 业务路由：鉴权、超时、指标与错误信封都在这里装配。
 fn api_router(state: &Arc<AppState>) -> Router {
-    let body_limit = state.config.max_upload_bytes;
+    let upload_limit = state
+        .config
+        .max_upload_bytes
+        .saturating_add(MULTIPART_HEADROOM);
     Router::new()
-        .route("/files", post(files::upload))
+        // 上传额度只给 multipart 路由，并给包装开销留余量：否则大小恰好等于
+        // `JUST_PRINT_MAX_UPLOAD_BYTES` 的文件会因多出几百字节的字段头被 413。
+        .route(
+            "/files",
+            post(files::upload).layer(DefaultBodyLimit::max(upload_limit)),
+        )
         .route("/files/{id}", get(files::preview).delete(files::delete))
         .route("/formats", get(formats::list))
         .route("/printers", get(printers::list))
@@ -43,7 +56,9 @@ fn api_router(state: &Arc<AppState>) -> Router {
         .route("/jobs/{id}", get(jobs::get).delete(jobs::cancel))
         .route("/metrics", get(health::metrics))
         .fallback(api_fallback)
-        .layer(DefaultBodyLimit::max(body_limit))
+        // 其余路由只收 JSON。沿用上传额度会让一个 64 MiB 的 JSON 体进入幂等
+        // 指纹、任务登记表与内存。
+        .layer(DefaultBodyLimit::max(JSON_BODY_LIMIT))
         .layer(axum::middleware::from_fn_with_state(
             Arc::clone(state),
             auth::require_auth,
@@ -659,5 +674,64 @@ mod tests {
             !body.contains("multipart 解析失败"),
             "unexpected parse error: {body}"
         );
+    }
+
+    /// 回归：未命中路由的请求不得按原始路径打指标标签——随机路径会在注册表里
+    /// 造出无限多条时间序列，直到内存耗尽。
+    #[tokio::test]
+    async fn unmatched_paths_do_not_create_metric_series() {
+        let Some(state) = test_state(temp_web_dir()) else {
+            return;
+        };
+        let app = super::router(&state);
+        for path in [
+            "/assets/one.js",
+            "/assets/two.js",
+            "/api/nope",
+            "/api/nope-2",
+        ] {
+            let Ok(request) = Request::builder()
+                .uri(path)
+                .header(header::AUTHORIZATION, "Bearer test-token")
+                .body(Body::empty())
+            else {
+                return;
+            };
+            let _ = response_body(app.clone(), request).await;
+        }
+        let rendered = state.metrics.render();
+        let routes = rendered
+            .lines()
+            .filter(|line| line.starts_with("just_print_request_duration_seconds_count{"))
+            .count();
+        assert_eq!(
+            routes, 2,
+            "未命中路由只应有 /* 与 /api/* 两个标签: {rendered}"
+        );
+    }
+
+    /// JSON 路由只接受很小的请求体：超限返回 413，而不是进入幂等指纹与登记表。
+    #[tokio::test]
+    async fn oversized_json_body_returns_413_envelope() {
+        let Some(state) = test_state(temp_web_dir()) else {
+            return;
+        };
+        let app = super::router(&state);
+        let payload = format!(
+            "{{\"file_id\":\"a\",\"printer_id\":\"b\",\"options\":{{\"k\":\"{}\"}}}}",
+            "x".repeat(256 * 1024)
+        );
+        let request = Request::builder()
+            .uri("/api/print")
+            .method("POST")
+            .header(header::AUTHORIZATION, "Bearer test-token")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(payload));
+        let Ok(request) = request else {
+            return;
+        };
+        let (status, body) = response_body(app, request).await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{body}");
+        assert!(body.contains("\"code\":\"payload_too_large\""));
     }
 }

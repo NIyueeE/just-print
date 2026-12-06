@@ -138,7 +138,7 @@ authority 校验的 `Host` 头推导。经过反向代理或使用 HTTPS 时必�
 | `payload_too_large` | 超过 `JUST_PRINT_MAX_UPLOAD_BYTES` | 先压缩 |
 | `invalid_controls` | 选项不在选项目录里 | 调 `get_device` 取合法值 |
 | `printer_unavailable` | 设备已停止或拒绝任务 | 不要重试，告诉用户检查打印机 |
-| `service_unavailable` / `gateway_timeout` | CUPS 暂时不可达，附 `Retry-After` | 用相同参数重试 |
+| `service_unavailable` / `gateway_timeout` | CUPS 暂时不可达或繁忙，附 `Retry-After` | 用相同参数重试 |
 | `not_found` | 文件/任务不存在或已过期 | 重新上传 |
 
 ## 安全

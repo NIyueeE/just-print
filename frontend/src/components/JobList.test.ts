@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { ApiError, type JobView } from '../api'
-import { refreshPendingJobs, TERMINAL_LOOKUP_CONCURRENCY } from './JobList'
+import { refreshPendingJobs, shortJobId, TERMINAL_LOOKUP_CONCURRENCY } from './JobList'
 
 function job(id: string): JobView {
   return {
@@ -17,6 +17,15 @@ function job(id: string): JobView {
 }
 
 const neverAborted = new AbortController().signal
+
+describe('短任务 id', () => {
+  it('shows the CUPS job number and falls back for other id shapes', () => {
+    expect(shortJobId('CUPS-PDF-209')).toBe('209')
+    expect(shortJobId('HP-LaserJet-214')).toBe('214')
+    expect(shortJobId('214')).toBe('214')
+    expect(shortJobId('9f1c0b7a4e2d4f0f9c3b6a1d2e4f5a6b')).toBe('9f1c0b7a')
+  })
+})
 
 describe('任务终态补查', () => {
   it('updates to the fresh state and maps CUPS cleanup to unknown', async () => {

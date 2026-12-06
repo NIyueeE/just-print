@@ -15,6 +15,8 @@ use crate::tickets::{TICKET_CAPACITY, TICKET_TTL, TicketStore};
 
 /// 幂等键存储容量上限。
 pub const IDEMPOTENCY_CAPACITY: usize = 1024;
+/// 临时文件条数上限：字节预算管不住只有几字节的「PDF」，条数必须单独封顶。
+pub const MAX_TEMP_FILES: usize = 16_384;
 /// 任务登记表容量上限。
 pub const JOB_REGISTRY_CAPACITY: usize = 512;
 /// 任务元数据保留时长。
@@ -90,7 +92,10 @@ impl AppState {
             config.job_cache_ttl,
         )?;
         Ok(Self {
-            files: Arc::new(FileStore::with_capacity(config.max_temp_bytes)),
+            files: Arc::new(FileStore::with_limits(
+                config.max_temp_bytes,
+                MAX_TEMP_FILES,
+            )),
             cups: Arc::new(cups),
             jobs: JobRegistry::new(JOB_REGISTRY_TTL, JOB_REGISTRY_CAPACITY),
             idempotency: IdempotencyStore::new(config.idempotency_ttl, IDEMPOTENCY_CAPACITY),

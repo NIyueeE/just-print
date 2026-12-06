@@ -87,10 +87,14 @@ impl McpState {
             })
             .map(|(name, _)| name.clone())
             .collect();
+        let swept = !expired.is_empty();
         for name in expired {
             if let Some(entry) = services.remove(&name) {
                 entry.cancellation.cancel();
             }
+        }
+        if swept {
+            self.refresh_gauge(&services);
         }
         if let Some(entry) = services.get_mut(device) {
             entry.in_flight += 1;

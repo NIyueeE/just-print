@@ -73,6 +73,17 @@ function displayStatus(job: JobView): DisplayStatus {
   return job.status ?? 'unknown'
 }
 
+/**
+ * 版面展示用的短任务 id。
+ *
+ * 应用层任务 id 形如 `<printer>-<CUPS 任务号>`，前 8 位只是打印机名——同一台
+ * 打印机的所有任务都显示成同一个前缀，排查时毫无区分度。真正能区分任务的是
+ * 末尾的任务号；纯数字 id（登记表唯一匹配时接受）原样返回，其余形式退回前 8 位。
+ */
+export function shortJobId(id: string): string {
+  return /-(\d+)$/.exec(id)?.[1] ?? id.slice(0, 8)
+}
+
 /** 终态补查的有界并发：避免大量任务串行等待多个 HTTP 超时。 */
 export const TERMINAL_LOOKUP_CONCURRENCY = 4
 
@@ -359,12 +370,16 @@ export function JobList() {
                 <div class="job__subline">
                   <span class="job__printer" title={printerName}>
                     <PrinterIcon size={12} />
-                    {printerName}
+                    <span class="job__printer-name">{printerName}</span>
                   </span>
-                  {/* CUPS 任务 id 是 32 位十六进制串：版面只显示前 8 位，
-                      完整 id 悬停可见，也是取消/排查时的依据。 */}
+                </div>
+                <div class="job__meta">
+                  {/* 版面只显示任务号，完整 id 悬停可见，也是取消/排查时的依据。 */}
                   <span class="job__id mono" title={`任务 ${job.id}`}>
-                    #{job.id.slice(0, 8)}
+                    #{shortJobId(job.id)}
+                  </span>
+                  <span class="job__meta-sep" aria-hidden="true">
+                    ·
                   </span>
                   <span class="job__time" title={formatAbsoluteTime(job.created_at_ms)}>
                     {formatRelativeTime(job.created_at_ms)}

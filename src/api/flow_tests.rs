@@ -422,9 +422,7 @@ async fn call(
     let status = response.status();
     let headers = response.headers().clone();
     let bytes = axum::body::to_bytes(response.into_body(), 4 * 1024 * 1024).await;
-    let body = bytes
-        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-        .unwrap_or_default();
+    let body = bytes.map_or_default(|bytes| String::from_utf8_lossy(&bytes).into_owned());
     (status, body, headers)
 }
 
@@ -741,15 +739,13 @@ async fn empty_upload_is_rejected() {
     let (status, body, _) = call(&app, request).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     // 临时目录不应残留上传文件。
-    let leftovers: Vec<_> = std::fs::read_dir(&temp)
-        .map(|entries| {
-            entries
-                .filter_map(Result::ok)
-                .map(|entry| entry.file_name())
-                .filter(|name| name.to_string_lossy().contains("-upload."))
-                .collect()
-        })
-        .unwrap_or_default();
+    let leftovers: Vec<_> = std::fs::read_dir(&temp).map_or_default(|entries| {
+        entries
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name())
+            .filter(|name| name.to_string_lossy().contains("-upload."))
+            .collect()
+    });
     assert!(
         leftovers.is_empty(),
         "空上传不应残留临时文件: {leftovers:?}"
@@ -1148,15 +1144,13 @@ async fn interrupted_upload_leaves_no_temp_files() {
     drop(stream);
     tokio::time::sleep(Duration::from_millis(400)).await;
 
-    let leftovers: Vec<_> = std::fs::read_dir(&temp)
-        .map(|entries| {
-            entries
-                .filter_map(Result::ok)
-                .map(|entry| entry.file_name())
-                .filter(|name| name.to_string_lossy().contains("-upload."))
-                .collect()
-        })
-        .unwrap_or_default();
+    let leftovers: Vec<_> = std::fs::read_dir(&temp).map_or_default(|entries| {
+        entries
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name())
+            .filter(|name| name.to_string_lossy().contains("-upload."))
+            .collect()
+    });
     assert!(
         leftovers.is_empty(),
         "中断的上传不应残留临时文件: {leftovers:?}"
@@ -1206,5 +1200,178 @@ async fn waiting_retry_takes_over_when_first_submission_fails() {
     assert!(
         body.contains("FAKE-7"),
         "接管成功后应返回 CUPS 任务 id: {body}"
+    );
+}
+
+/// 指定文件大小的 PDF multipart 正文（内容为魔数加空格填充）。
+fn multipart_pdf_sized(filename: &str, size: usize) -> (String, Vec<u8>) {
+    let boundary = "probe";
+    let mut content = b"%PDF-1.4".to_vec();
+    content.resize(size, b' ');
+    let mut payload = Vec::with_capacity(size + 256);
+    payload.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\nContent-Type: application/pdf\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    payload.extend_from_slice(&content);
+    payload.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    (format!("multipart/form-data; boundary={boundary}"), payload)
+}
+
+/// 回归：`/api/files` 的正文上限必须给 multipart 包装留余量，否则大小恰好等于
+/// `JUST_PRINT_MAX_UPLOAD_BYTES` 的文件会因多出几百字节的字段头被 413 拒绝
+/// （与 `GET /api/formats` 承诺的「单文件上限」不符）。
+#[tokio::test]
+async fn upload_at_exact_size_limit_is_accepted() {
+    let Some((state, _temp)) = test_state().await else {
+        return;
+    };
+    let app = super::router(&state);
+    let limit = state.config.max_upload_bytes;
+
+    let (content_type, payload) = multipart_pdf_sized("exact.pdf", limit);
+    let Ok(request) = new_request("POST", "/api/files")
+        .header(header::CONTENT_TYPE, content_type)
+        .body(Body::from(payload))
+    else {
+        return;
+    };
+    let (status, body, _) = call(&app, request).await;
+    assert_eq!(
+        status,
+        StatusCode::CREATED,
+        "恰好等于上限的文件应被接受: {body}"
+    );
+
+    // 多一个字节就超限：由 write_field 逐字节统计后拒绝。
+    let (content_type, payload) = multipart_pdf_sized("over.pdf", limit + 1);
+    let Ok(request) = new_request("POST", "/api/files")
+        .header(header::CONTENT_TYPE, content_type)
+        .body(Body::from(payload))
+    else {
+        return;
+    };
+    let (status, body, _) = call(&app, request).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{body}");
+}
+
+/// 假 IPP 服务端变体：`Print-Job` 已经受理（记录 `job-name`）却回 HTTP 500，
+/// 随后的第一次 `Get-Jobs` 也失败。用于复现「提交结果未知 + 对账查询失败」。
+async fn serve_lost_response_fake_ipp() -> Option<(String, Arc<std::sync::atomic::AtomicUsize>)> {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.ok()?;
+    let addr = listener.local_addr().ok()?;
+    let prints = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&prints);
+    let job_name = Arc::new(Mutex::new(String::new()));
+    let get_jobs = Arc::new(AtomicUsize::new(0));
+    tokio::spawn(async move {
+        let app = axum::Router::new().fallback(move |body: Bytes| {
+            let counter = Arc::clone(&counter);
+            let job_name = Arc::clone(&job_name);
+            let get_jobs = Arc::clone(&get_jobs);
+            async move {
+                let Ok(parsed) = IppParser::new(std::io::Cursor::new(body.to_vec())).parse() else {
+                    return (StatusCode::BAD_REQUEST, "parse error").into_response();
+                };
+                let operation = parsed.header().operation_or_status;
+                if operation == Operation::PrintJob as i16 {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    let name = [
+                        DelimiterTag::OperationAttributes,
+                        DelimiterTag::JobAttributes,
+                    ]
+                    .into_iter()
+                    .filter_map(|tag| parsed.attributes().first_of(tag))
+                    .filter_map(|group| group.get("job-name"))
+                    .find_map(|attribute| match attribute.value() {
+                        IppValue::NameWithoutLanguage(item) => Some(item.to_string()),
+                        IppValue::TextWithoutLanguage(item) => Some(item.to_string()),
+                        _ => None,
+                    });
+                    if let (Some(name), Ok(mut slot)) = (name, job_name.lock()) {
+                        *slot = name;
+                    }
+                    // CUPS 已经建好任务，只是响应没送到客户端。
+                    return (StatusCode::INTERNAL_SERVER_ERROR, "lost response").into_response();
+                }
+                if operation == Operation::GetJobs as i16 {
+                    if get_jobs.fetch_add(1, Ordering::SeqCst) == 0 {
+                        return (StatusCode::SERVICE_UNAVAILABLE, "cups busy").into_response();
+                    }
+                    let name = match job_name.lock() {
+                        Ok(slot) => slot.clone(),
+                        Err(_) => String::new(),
+                    };
+                    let Ok(mut response) = IppRequestResponse::new_response(
+                        IppVersion::v1_1(),
+                        IppStatus::SuccessfulOk,
+                        parsed.header().request_id,
+                    ) else {
+                        return (StatusCode::INTERNAL_SERVER_ERROR, "build error").into_response();
+                    };
+                    for (attribute, value) in [
+                        ("job-id", IppValue::new_integer(7)),
+                        (
+                            "job-name",
+                            IppValue::new_name_without_language(&name).unwrap_or(IppValue::NoValue),
+                        ),
+                        (
+                            "job-state",
+                            IppValue::new_enum(5).unwrap_or(IppValue::NoValue),
+                        ),
+                        ("time-at-creation", IppValue::new_integer(1_785_833_607)),
+                    ] {
+                        add_attribute(&mut response, DelimiterTag::JobAttributes, attribute, value);
+                    }
+                    return (
+                        [(header::CONTENT_TYPE, "application/ipp")],
+                        response.to_bytes(),
+                    )
+                        .into_response();
+                }
+                ipp_handler(body).await
+            }
+        });
+        let _ = axum::serve(listener, app).await;
+    });
+    Some((addr.to_string(), prints))
+}
+
+/// 回归：`Print-Job` 的响应丢失、随后的对账查询也失败时，幂等键不得被放弃——
+/// 否则同键重试会再次提交、重复出纸。重试必须先按旧标记对账，找回首次的任务。
+#[tokio::test]
+async fn lost_response_with_failed_reconcile_does_not_resubmit() {
+    let Some((server, prints)) = serve_lost_response_fake_ipp().await else {
+        return;
+    };
+    let Some((state, _temp)) = test_state_with(&server) else {
+        return;
+    };
+    let app = super::router(&state);
+    let file_id = upload_pdf(&app).await;
+
+    let (status, body, _) = print_file(&app, &file_id, Some("lost-key")).await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_GATEWAY,
+        "响应丢失且对账失败时应报 502: {body}"
+    );
+
+    let (status, body, _) = print_file(&app, &file_id, Some("lost-key")).await;
+    assert_eq!(
+        status,
+        StatusCode::ACCEPTED,
+        "同键重试应通过对账找回首次任务: {body}"
+    );
+    assert!(body.contains("FAKE-7"), "应返回首次提交的任务: {body}");
+    assert_eq!(
+        prints.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "对账找回后不得再次提交（重复出纸）"
     );
 }

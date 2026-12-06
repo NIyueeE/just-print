@@ -59,21 +59,23 @@ impl Drop for FileGuard {
 pub struct FileStore {
     inner: Mutex<HashMap<String, FileRecord>>,
     capacity_bytes: u64,
+    capacity_entries: usize,
 }
 
 impl Default for FileStore {
     fn default() -> Self {
-        Self::with_capacity(u64::MAX)
+        Self::with_limits(u64::MAX, usize::MAX)
     }
 }
 
 impl FileStore {
-    /// 以临时文件总字节上限构造。
+    /// 以总字节与文件数两个上限构造。
     #[must_use]
-    pub fn with_capacity(capacity_bytes: u64) -> Self {
+    pub fn with_limits(capacity_bytes: u64, capacity_entries: usize) -> Self {
         Self {
             inner: Mutex::new(HashMap::new()),
             capacity_bytes,
+            capacity_entries,
         }
     }
 
@@ -90,6 +92,11 @@ impl FileStore {
     #[must_use]
     pub fn try_insert(&self, id: String, name: String, path: PathBuf, size: u64) -> bool {
         let mut inner = self.lock();
+        // 条数上限：字节预算对只有 5 字节的「PDF」几乎不设防（1 GiB 能塞下两亿
+        // 条记录），而每条记录在内存里都有几百字节，必须单独封顶。
+        if inner.len() >= self.capacity_entries {
+            return false;
+        }
         let used = inner
             .values()
             .try_fold(0_u64, |total, record| total.checked_add(record.size))
@@ -360,7 +367,7 @@ mod tests {
 
     #[test]
     fn capacity_rejects_new_files_without_evicting_existing_ones() {
-        let store = FileStore::with_capacity(10);
+        let store = FileStore::with_limits(10, usize::MAX);
         assert!(store.try_insert(
             "a".to_string(),
             "a.pdf".to_string(),
@@ -378,6 +385,30 @@ mod tests {
         );
         assert!(store.contains("a"), "已有文件不得被淘汰");
         assert_eq!(store.total_bytes(), 6);
+    }
+
+    #[test]
+    fn entry_count_cap_rejects_new_files() {
+        let store = FileStore::with_limits(u64::MAX, 2);
+        for id in ["a", "b"] {
+            assert!(store.try_insert(
+                id.to_string(),
+                format!("{id}.pdf"),
+                std::env::temp_dir().join(format!("{id}.pdf")),
+                5,
+            ));
+        }
+        assert!(
+            !store.try_insert(
+                "c".to_string(),
+                "c.pdf".to_string(),
+                std::env::temp_dir().join("c.pdf"),
+                5,
+            ),
+            "超出条数上限的文件不应登记"
+        );
+        assert_eq!(store.len(), 2);
+        assert!(store.contains("a"), "已有文件不得被淘汰");
     }
 
     #[test]

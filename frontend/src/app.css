@@ -90,6 +90,35 @@
   grid-column: 1 / -1;
 }
 
+/* 卡片依次入场：错开几十毫秒，页面加载时有一层轻微的层次感。 */
+.app-main > .card:nth-child(2) {
+  animation-delay: 60ms;
+}
+
+.app-main > .card:nth-child(3) {
+  animation-delay: 120ms;
+}
+
+/* 桌面两栏：上传卡片与打印卡片等高，拖放区吸收多余高度并让内容居中，
+   打印选项很多时左栏不再留出大片空白。右栏超过上限后保持自然高度。 */
+@media (min-width: 1081px) {
+  .app-main > .uploader {
+    display: flex;
+    flex-direction: column;
+    align-self: stretch;
+    max-height: 1200px;
+  }
+
+  .app-main > .uploader > * {
+    flex-shrink: 0;
+  }
+
+  .app-main > .uploader > .uploader__dropzone {
+    flex: 1 0 auto;
+    justify-content: center;
+  }
+}
+
 /* ---------- 卡片 ---------- */
 
 .card {

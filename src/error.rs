@@ -130,7 +130,9 @@ impl AppError {
     /// 建议客户端重试的秒数；仅对瞬态错误返回。
     fn retry_after(&self) -> Option<u64> {
         match self {
-            Self::ServiceUnavailable(_) | Self::IdempotencyConflict(_) => Some(1),
+            Self::ServiceUnavailable(_)
+            | Self::GatewayTimeout(_)
+            | Self::IdempotencyConflict(_) => Some(1),
             _ => None,
         }
     }

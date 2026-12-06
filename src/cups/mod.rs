@@ -105,11 +105,15 @@ impl CupsError {
             | ClientErrorDocumentFormatError
             | ClientErrorRequestValueTooLong => Self::Invalid(detail),
             ClientErrorNotPossible => Self::Conflict(detail),
-            ServerErrorNotAcceptingJobs
-            | ServerErrorBusy
-            | ServerErrorTemporaryError
-            | ServerErrorServiceUnavailable
-            | ServerErrorDeviceError => Self::PrinterUnavailable(detail),
+            ServerErrorNotAcceptingJobs | ServerErrorDeviceError => {
+                Self::PrinterUnavailable(detail)
+            }
+            // RFC 8011 把这三个状态码定义为「稍后重试」（队列已满、临时资源不足、
+            // 服务暂时不收请求）。映射成可重试的 503，而不是让客户端与模型以为
+            // 打印机被停用。
+            ServerErrorBusy | ServerErrorTemporaryError | ServerErrorServiceUnavailable => {
+                Self::Unavailable(detail)
+            }
             _ => Self::Protocol(format!("IPP {status}: {detail}")),
         }
     }
@@ -123,7 +127,9 @@ impl From<IppError> for CupsError {
                 if error.is_timeout() {
                     Self::Timeout
                 } else {
-                    Self::Unavailable(error.to_string())
+                    // reqwest 的错误文本带内部 CUPS 地址：只记日志，不回给客户端。
+                    warn!(error = %error, "连接 CUPS 失败");
+                    Self::Unavailable("连接失败".to_string())
                 }
             }
             IppError::RequestError(code) => Self::Protocol(format!("IPP 服务返回 HTTP {code}")),
@@ -461,6 +467,8 @@ impl CupsClient {
 
     /// 丢弃打印机快照缓存（下一个请求会重新拉取）。
     pub async fn invalidate_printers(&self) {
+        // 与刷新串行：否则在途的刷新会把失效前的快照再写回缓存。
+        let _guard = self.refresh.lock().await;
         *self.printers.write().await = None;
     }
 

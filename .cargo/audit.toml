@@ -1,0 +1,8 @@
+# cargo-audit 配置。
+#
+# RUSTSEC-2026-0543：chrono 被标记为无人维护。它只是 rmcp / schemars 的传递依赖
+# （MCP 工具 schema 里的时间字段），本项目没有直接使用，也没有可用的修复版本；
+# 上游换掉它之前无法从依赖树里移除。只忽略这一条，`just audit` 继续拒绝其它
+# 任何警告与漏洞。
+[advisories]
+ignore = ["RUSTSEC-2026-0543"]

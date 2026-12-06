@@ -85,9 +85,9 @@ pub async fn upload(
 
     let id = ids::new_id();
     let mut pending: Option<(String, PathBuf, u64, UploadArtifacts)> = None;
-    // PDF 只校验魔数后原样返回，不启动 `LibreOffice`，因此也不占转换槽
-    // （判定单一来源：`conversion::is_passthrough_extension`）。
-    let mut passthrough = false;
+    // 需要启动 soffice 的格式在落盘之前就预定转换槽：等待期间磁盘上还没有源
+    // 文件，排队中的上传不会各自留下一个最大 64 MiB 的文件把临时目录撑满。
+    let mut conversion_permit = None;
     while let Some(mut field) = multipart
         .next_field()
         .await
@@ -104,7 +104,18 @@ pub async fn upload(
         if !conversion::SUPPORTED_EXTENSIONS.contains(&extension.as_str()) {
             return Err(AppError::UnsupportedMediaType(name));
         }
-        passthrough = conversion::is_passthrough_extension(&extension);
+        // PDF 只校验魔数后原样返回，不启动 `LibreOffice`，因此也不占转换槽
+        // （判定单一来源：`conversion::is_passthrough_extension`）。
+        if !conversion::is_passthrough_extension(&extension) {
+            conversion_permit = Some(
+                state
+                    .conversion_slots
+                    .clone()
+                    .acquire_owned()
+                    .await
+                    .map_err(|_| AppError::ServiceUnavailable("转换通道已关闭".to_string()))?,
+            );
+        }
         let path = state.temp_dir.join(format!("{id}-upload.{extension}"));
         // 守卫先生效：写入中途失败（含客户端断开）也不会留下半成品。
         let artifacts = UploadArtifacts::new(path.clone());
@@ -127,21 +138,6 @@ pub async fn upload(
     let (name, source_path, original_size, mut artifacts) =
         pending.ok_or_else(|| AppError::BadRequest("缺少 file 字段".to_string()))?;
 
-    // 只有真正要启动 soffice 的格式才排队转换槽。PDF 直通若也排进槽里，
-    // 会无谓地等在前面尚未结束的 LibreOffice 转换后面（占满 2 个槽时最多
-    // 干等一个转换周期），表现为「上传纯 PDF 一直卡住」。
-    let conversion_permit = if passthrough {
-        None
-    } else {
-        Some(
-            state
-                .conversion_slots
-                .clone()
-                .acquire_owned()
-                .await
-                .map_err(|_| AppError::ServiceUnavailable("转换通道已关闭".to_string()))?,
-        )
-    };
     let result = conversion::convert_to_pdf(
         &source_path,
         &state.temp_dir,
@@ -171,7 +167,8 @@ pub async fn upload(
     // 转换产物已由 `FileStore` 接管（引用计数 + TTL），源码文件也已删除。
     artifacts.commit();
     state.metrics.inc("uploads", &[("outcome", "ok")]);
-    tracing::info!(file_id = %id, name = %name, size = original_size, "文档转换完成");
+    // 文件名来自请求：用 Debug 记录，避免换行等控制字符伪造日志行。
+    tracing::info!(file_id = %id, name = ?name, size = original_size, "文档转换完成");
     Ok((
         StatusCode::CREATED,
         Json(UploadResponse {
@@ -354,7 +351,7 @@ pub async fn upload_by_ticket(
     }
     artifacts.commit();
     state.metrics.inc("uploads", &[("outcome", "ok")]);
-    tracing::info!(file_id = %id, name = %name, size, "票据上传完成");
+    tracing::info!(file_id = %id, name = ?name, size, "票据上传完成");
     Ok((StatusCode::CREATED, Json(UploadResponse { id, name, size })))
 }
 

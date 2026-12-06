@@ -23,6 +23,14 @@ pub enum Begin {
         /// 本次尝试的唯一标记（写入 `job-name` 以便对账）。
         token: String,
     },
+    /// 上一次尝试的结果未知（CUPS 可能已经受理，只是响应没拿到）：必须先用
+    /// `resume` 标记对账，确认 CUPS 里没有对应任务后才能再次提交。
+    Uncertain {
+        /// 本次尝试的唯一标记。
+        token: String,
+        /// 需要先对账的旧标记（上一次尝试写入 `job-name` 的标记）。
+        resume: String,
+    },
     /// 已完成，回放既有响应。
     Replay(Value),
     /// 同键但请求负载不同。
@@ -53,6 +61,13 @@ enum Entry {
         at: Instant,
         signal: Arc<Signal>,
     },
+    /// 上一次尝试无法确认是否已在 CUPS 留下任务；`token` 是需要继续对账的
+    /// `job-name` 标记。同键重试必须先按它对账，不能直接再次提交。
+    Uncertain {
+        fingerprint: String,
+        token: String,
+        at: Instant,
+    },
     /// 已成功完成。
     Completed {
         fingerprint: String,
@@ -64,7 +79,9 @@ enum Entry {
 impl Entry {
     fn at(&self) -> Instant {
         match self {
-            Self::InProgress { at, .. } | Self::Completed { at, .. } => *at,
+            Self::InProgress { at, .. }
+            | Self::Uncertain { at, .. }
+            | Self::Completed { at, .. } => *at,
         }
     }
 }
@@ -74,6 +91,8 @@ impl Entry {
 enum Decision {
     /// 首次见到该键。
     Fresh { token: String },
+    /// 接管一次结果未知的尝试：先按 `resume` 对账，再决定是否提交。
+    Uncertain { token: String, resume: String },
     /// 已完成，回放既有响应。
     Replay(Value),
     /// 同键但请求负载不同。
@@ -105,15 +124,20 @@ impl IdempotencyStore {
     ///
     /// - 在途请求成功 → 回放其响应（[`Begin::Replay`]，不会重复出纸）；
     /// - 在途请求失败/被放弃 → 本请求接管并返回 [`Begin::Fresh`]；
+    /// - 上一次尝试结果未知 → 返回 [`Begin::Uncertain`]，由调用方先对账；
     /// - 等待超时 → 返回 [`Begin::InProgress`]，由调用方回 `409` + `Retry-After`。
     ///
     /// 接管是安全的：只有确认在途请求没有产生 CUPS 任务（失败或显式放弃）时，
-    /// 条目才会消失，等待者才可能拿到 `Fresh`。
+    /// 条目才会消失，等待者才可能拿到 `Fresh`；无法确认时条目退回「结果未知」，
+    /// 等待者拿到的是 [`Begin::Uncertain`]。
     pub async fn begin_or_wait(&self, key: &str, fingerprint: &str, wait: Duration) -> Begin {
         let deadline = Instant::now() + wait;
         loop {
             match self.decide(key, fingerprint) {
                 Decision::Fresh { token } => return Begin::Fresh { token },
+                Decision::Uncertain { token, resume } => {
+                    return Begin::Uncertain { token, resume };
+                }
                 Decision::Replay(value) => return Begin::Replay(value),
                 Decision::Conflict => return Begin::Conflict,
                 Decision::InProgress(mut receiver) => {
@@ -168,6 +192,30 @@ impl IdempotencyStore {
                     Decision::Conflict
                 }
             }
+            Some(Entry::Uncertain {
+                fingerprint: existing,
+                token: marker,
+                ..
+            }) => {
+                if existing != fingerprint {
+                    return Decision::Conflict;
+                }
+                // 接管：条目转回「进行中」并换一个全新的 token，并发的同键请求
+                // 继续等待——否则两个请求会同时对账、各自提交一次。
+                let resume = marker.clone();
+                let token = crate::ids::new_id();
+                let (signal, _receiver) = watch::channel(None);
+                inner.insert(
+                    key.to_string(),
+                    Entry::InProgress {
+                        fingerprint: fingerprint.to_string(),
+                        token: token.clone(),
+                        at: Instant::now(),
+                        signal: Arc::new(signal),
+                    },
+                );
+                Decision::Uncertain { token, resume }
+            }
             None => {
                 self.enforce_capacity(&mut inner);
                 let token = crate::ids::new_id();
@@ -214,6 +262,8 @@ impl IdempotencyStore {
     ///
     /// 只清理仍属于该 `token` 的条目：迟到的放弃（例如失败请求的兜底清理）绝不能
     /// 删掉已经接管的新尝试，否则同键请求会重新拿到 `Fresh` 并重复出纸。
+    /// 只有确认 CUPS 里没有本次键对应的任务时才能调用；无法确认时用
+    /// [`IdempotencyStore::mark_uncertain`]。
     pub fn abort(&self, key: &str, token: &str) {
         let signal = {
             let mut inner = self.lock();
@@ -235,6 +285,42 @@ impl IdempotencyStore {
         }
     }
 
+    /// 本次尝试无法确认是否已在 CUPS 留下任务：条目退回「结果未知」，并记住
+    /// `marker`（需要继续对账的 `job-name` 标记）。
+    ///
+    /// 同键重试拿到 [`Begin::Uncertain`] 后会先按这个标记对账，而不是直接再次
+    /// 提交——CUPS 过载时 `Print-Job` 与随后的 `Get-Jobs` 一起失败正是这种情况，
+    /// 此时放弃幂等键会让重试重复出纸。
+    pub fn mark_uncertain(&self, key: &str, token: &str, marker: &str) {
+        let signal = {
+            let mut inner = self.lock();
+            let Some(Entry::InProgress {
+                fingerprint,
+                token: current,
+                signal,
+                ..
+            }) = inner.get(key)
+            else {
+                return;
+            };
+            if current != token {
+                return;
+            }
+            let signal = Arc::clone(signal);
+            let fingerprint = fingerprint.clone();
+            inner.insert(
+                key.to_string(),
+                Entry::Uncertain {
+                    fingerprint,
+                    token: marker.to_string(),
+                    at: Instant::now(),
+                },
+            );
+            signal
+        };
+        let _ = signal.send(Some(Settled::Aborted));
+    }
+
     /// 清理过期条目。
     pub fn prune(&self) {
         let mut inner = self.lock();
@@ -254,9 +340,9 @@ impl IdempotencyStore {
 
     fn enforce_capacity(&self, inner: &mut HashMap<String, Entry>) {
         while inner.len() >= self.capacity {
-            // 只淘汰已完成条目：进行中的条目对应「请求已受理、响应未返回」的
-            // 真实打印。它一旦被淘汰，同键重试会拿到 Fresh 并再次提交，
-            // 幂等保护失效、造成重复出纸。全部条目都在进行中时停止淘汰，
+            // 只淘汰已完成条目：进行中与结果未知的条目都对应「可能已经出纸」的
+            // 真实打印。它们一旦被淘汰，同键重试会拿到 Fresh 并再次提交，
+            // 幂等保护失效、造成重复出纸。其余条目都在保护期内时停止淘汰，
             // 让容量被并发量短暂突破，由 TTL 兜底回收。
             let oldest = inner
                 .iter()
@@ -429,6 +515,52 @@ mod tests {
         assert!(
             matches!(begin_now(&store, "k", "fp").await, Begin::InProgress),
             "接管中的尝试不得被旧尝试的兜底清理删掉"
+        );
+    }
+
+    /// 结果未知的键必须先对账：同键重试拿到 `Uncertain`（带旧标记），而不是 `Fresh`。
+    #[tokio::test]
+    async fn uncertain_entry_is_reconciled_before_resubmitting() {
+        let store = IdempotencyStore::new(Duration::from_mins(1), 16);
+        let Some(first) = fresh_token(&store, "k", "fp").await else {
+            return;
+        };
+        store.mark_uncertain("k", &first, &first);
+
+        let outcome = begin_now(&store, "k", "fp").await;
+        assert!(
+            matches!(outcome, Begin::Uncertain { .. }),
+            "结果未知的键不能直接提交: {outcome:?}"
+        );
+        let Begin::Uncertain { token, resume } = outcome else {
+            return;
+        };
+        assert_eq!(resume, first, "对账必须使用上一次的标记");
+        assert_ne!(token, first, "接管应是另一次尝试");
+
+        // 旧尝试迟到的兜底清理不得把接管中的尝试退回「结果未知」。
+        store.mark_uncertain("k", &first, &first);
+        assert!(
+            matches!(begin_now(&store, "k", "fp").await, Begin::InProgress),
+            "接管中的尝试不得被旧尝试的兜底清理打回"
+        );
+        // 放弃同样只认「进行中」且属于该 token 的条目。
+        store.abort("k", &first);
+        assert!(
+            matches!(begin_now(&store, "k", "fp").await, Begin::InProgress),
+            "旧尝试的放弃不得删掉接管中的尝试"
+        );
+
+        // 接管者再次无法确认：标记更新为最近一次可能已提交的尝试。
+        store.mark_uncertain("k", &token, &token);
+        let outcome = begin_now(&store, "k", "fp").await;
+        assert!(
+            matches!(&outcome, Begin::Uncertain { resume, .. } if *resume == token),
+            "应回到结果未知并记住最近一次标记: {outcome:?}"
+        );
+        assert!(
+            matches!(begin_now(&store, "k", "other").await, Begin::Conflict),
+            "结果未知的键同样拒绝不同负载"
         );
     }
 
