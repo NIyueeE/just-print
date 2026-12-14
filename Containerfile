@@ -24,7 +24,13 @@ FROM docker.io/library/debian:trixie-slim
 # 让 USB 队列的型号匹配能命中厂商 PPD 而不是通用 PCL 兜底。
 # upgrade：apt-get install 只安装列出的包，基础镜像自带的包（libzstd1 等）会停在
 # 基础镜像构建时的版本，系统安全更新要等基础镜像重建才进镜像。
+#
+# APT_REFRESH：CI 与发布构建传入递增的值（run id），让这一层每次都重新执行
+# apt-get。否则 BuildKit 会命中旧缓存，基础镜像与 Debian 安全更新停在首次构建
+# 的状态，镜像扫描就会在「fixed」漏洞上失败。
+ARG APT_REFRESH=local
 RUN apt-get update \
+    && echo "apt refresh: ${APT_REFRESH}" \
     && apt-get install -y --no-install-recommends \
         avahi-daemon \
         ca-certificates \

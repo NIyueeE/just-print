@@ -156,6 +156,8 @@ jobs:
           push: false
           load: true
           tags: just-print:ci
+          # 每次构建换一个值，强制运行阶段重跑 apt-get，别复用旧的系统包层。
+          build-args: APT_REFRESH=${{ github.run_id }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
       - name: Vulnerability scan (image)
