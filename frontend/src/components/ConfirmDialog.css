@@ -30,8 +30,9 @@
   /* 相对（已含安全区的）遮罩区域取高度，而不是 100vh：移动端地址栏收放时 100vh
      大于可视高度，会把底部按钮推到地址栏之后。 */
   max-height: 100%;
-  overflow-y: auto;
-  overscroll-behavior: contain;
+  min-height: 0;
+  /* 只有摘要区滚动，面板本身不滚，操作按钮始终可见。 */
+  overflow: hidden;
   padding: var(--space-6);
   background: var(--color-surface);
   border: 1px solid var(--color-border-strong);
@@ -90,6 +91,24 @@
   font-size: var(--text-sm);
 }
 
+/* 摘要与错误提示的可滚动区域：横屏手机上选项很多时，
+   这里滚动而「取消 / 确认打印」留在屏幕内。 */
+.dialog__scroll {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* 没有摘要也没有错误时不占位，免得标题和按钮之间多出一道空隙。 */
+.dialog__scroll:empty {
+  display: none;
+}
+
 .dialog__body {
   display: flex;
   flex-direction: column;
@@ -115,9 +134,13 @@
 
 .dialog__actions {
   display: flex;
+  flex: none;
   flex-wrap: wrap;
   gap: var(--space-2);
   justify-content: flex-end;
+  /* 摘要滚动到按钮边缘时，分隔线让「被裁掉一半的行」看起来是有意的。 */
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--color-border);
 }
 
 @media (max-width: 640px) {
@@ -145,5 +168,30 @@
   .dialog__actions .primary,
   .dialog__actions .ghost {
     width: 100%;
+  }
+}
+
+/* 横屏短视口：面板贴边，减少纵向 padding，把高度让给摘要。 */
+@media (orientation: landscape) and (max-height: 480px) {
+  .dialog {
+    padding: calc(var(--space-2) + env(safe-area-inset-top))
+      calc(var(--space-3) + env(safe-area-inset-right))
+      calc(var(--space-2) + env(safe-area-inset-bottom))
+      calc(var(--space-3) + env(safe-area-inset-left));
+  }
+
+  .dialog__panel {
+    gap: var(--space-3);
+    padding: var(--space-4) var(--space-5);
+  }
+
+  /* 宽度足够，横屏不该把两个按钮叠成两行吃掉 90px 高度。 */
+  .dialog__actions {
+    flex-direction: row;
+  }
+
+  .dialog__actions .primary,
+  .dialog__actions .ghost {
+    width: auto;
   }
 }

@@ -27,10 +27,22 @@
   justify-content: space-between;
   margin: calc(-1 * var(--pad-y)) calc(-1 * var(--pad-r)) var(--space-6) calc(-1 * var(--pad-l));
   padding: var(--pad-y) var(--pad-r) var(--pad-y) var(--pad-l);
-  background: color-mix(in srgb, var(--color-bg) 84%, transparent);
+  /* 先给不透明底色：缺 backdrop-filter 的浏览器（Firefox 103 之前、旧版
+     WebView）里半透明顶栏会变成「看穿」，滚动内容直接压在标题上。 */
+  background: var(--color-bg);
   border-bottom: 1px solid var(--color-border);
   backdrop-filter: blur(14px) saturate(1.1);
   -webkit-backdrop-filter: blur(14px) saturate(1.1);
+}
+
+/* 只有真的能毛玻璃时才用半透明；color-mix 不被支持时这条声明失效，
+   顶栏保持上面的不透明底色，而不是退回透明。 */
+@supports (backdrop-filter: blur(2px)) or (-webkit-backdrop-filter: blur(2px)) {
+  .app-header {
+    /* 留 10% 透视：即使某些环境声明支持毛玻璃却没有真正模糊
+       （headless、被 GPU 黑名单关掉），底下的文字也只是隐约可见。 */
+    background: color-mix(in srgb, var(--color-bg) 90%, transparent);
+  }
 }
 
 .header-actions {
@@ -401,10 +413,57 @@
   .ghost--icon {
     width: var(--control-h-lg);
   }
+}
 
+/* 触屏设备的命中区域按输入方式放大，不跟视口宽度绑定：
+   横屏平板、触控笔记本的宽度会超过 1080px，但手指还是手指。 */
+@media (pointer: coarse) {
+  .ghost,
+  .primary,
   input,
   select {
-    font-size: 16px;
+    min-height: var(--control-h-lg);
+  }
+
+  .ghost--icon {
+    width: var(--control-h-lg);
+  }
+}
+
+/* 手机横屏与折叠屏横置：视口高度通常只有 320–480px。
+   吸顶顶栏占掉一成以上高度且没什么用，直接取消吸附，并压缩纵向留白。 */
+@media (orientation: landscape) and (max-height: 520px) {
+  .app-shell {
+    --pad-y: calc(var(--space-3) + env(safe-area-inset-top));
+  }
+
+  .app-header {
+    position: static;
+    gap: var(--space-3);
+    margin-bottom: var(--space-4);
+  }
+
+  .brand__logo svg {
+    width: 32px;
+    height: 32px;
+  }
+
+  .brand h1 {
+    font-size: var(--text-xl);
+  }
+
+  .flow {
+    margin-bottom: var(--space-4);
+  }
+}
+
+/* 折叠屏双屏（Surface Duo 一类）：两栏之间让出整条铰链，
+   避免卡片压在物理缝隙上。不支持视口分段的浏览器整块忽略。 */
+@media (horizontal-viewport-segments: 2) {
+  .app-main {
+    column-gap: calc(
+      env(viewport-segment-left 1 0) - env(viewport-segment-right 0 0) + var(--space-6)
+    );
   }
 }
 
@@ -414,7 +473,10 @@
     --pad-y: calc(var(--space-3) + env(safe-area-inset-top));
   }
 
+  /* 手机上顶栏会折成两行（触控按钮 44px），吸顶等于常驻一条 120px 的横条；
+     它只放主题/仓库/退出，滚回去点也不费事。 */
   .app-header {
+    position: static;
     gap: var(--space-2);
     margin-bottom: var(--space-4);
   }

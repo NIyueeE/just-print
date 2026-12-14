@@ -40,6 +40,7 @@ export function ConfirmDialog({
   const titleId = useId()
   const descriptionId = useId()
   const dialogRef = useRef<HTMLDivElement>(null)
+  const scrollRef = useRef<HTMLDivElement>(null)
   const previousFocusRef = useRef<HTMLElement | null>(null)
   const onCancelRef = useRef(onCancel)
   const busyRef = useRef(busy)
@@ -66,10 +67,10 @@ export function ConfirmDialog({
     }
   }, [open])
 
-  // 出现错误时把面板滚到底部：错误块与操作按钮位于面板最下方，
-  // 窄屏上不滚动就看不到「重试提交」。
+  // 出现错误时把可滚动区域滚到底部：错误块在摘要下方，
+  // 短视口里不滚动就看不到它。
   useEffect(() => {
-    const node = dialogRef.current
+    const node = scrollRef.current
     if (open && error !== null && node !== null) {
       node.scrollTop = node.scrollHeight
     }
@@ -160,18 +161,21 @@ export function ConfirmDialog({
             <XIcon size={16} />
           </button>
         </div>
-        {description !== undefined ? (
-          <p class="dialog__description" id={descriptionId}>
-            {description}
-          </p>
-        ) : null}
-        {children !== undefined ? <div class="dialog__body">{children}</div> : null}
-        {error !== null ? (
-          <div class="dialog__error" role="alert">
-            <AlertIcon size={16} />
-            <span>{error}</span>
-          </div>
-        ) : null}
+        {/* 摘要单独滚动：操作按钮固定在面板底部，短视口下不必滚到底也能确认。 */}
+        <div class="dialog__scroll" ref={scrollRef}>
+          {description !== undefined ? (
+            <p class="dialog__description" id={descriptionId}>
+              {description}
+            </p>
+          ) : null}
+          {children !== undefined ? <div class="dialog__body">{children}</div> : null}
+          {error !== null ? (
+            <div class="dialog__error" role="alert">
+              <AlertIcon size={16} />
+              <span>{error}</span>
+            </div>
+          ) : null}
+        </div>
         <div class="dialog__actions">
           <button type="button" class="ghost" onClick={onCancel} disabled={busy}>
             {cancelLabel}

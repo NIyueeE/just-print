@@ -12,10 +12,14 @@
 html {
   min-height: 100%;
   -webkit-text-size-adjust: 100%;
+  /* Firefox Android 用的是不带前缀的同名属性。 */
+  text-size-adjust: 100%;
 }
 
 body {
   margin: 0;
+  /* 旧浏览器不认 svh/dvh，先给一份 100vh 兜底；地址栏收放时页面高度不跳变。 */
+  min-height: 100vh;
   min-height: 100svh;
   background-color: var(--color-bg);
   color: var(--color-text);
@@ -122,6 +126,16 @@ textarea {
     border-color var(--transition),
     box-shadow var(--transition),
     background-color var(--transition);
+}
+
+/* iOS Safari 对字号小于 16px 的表单控件会在聚焦时放大整个页面。
+   主要按输入方式判断（横屏手机、平板都命中），窄窗口再兜一层。 */
+@media (max-width: 640px), (pointer: coarse) {
+  input,
+  select,
+  textarea {
+    font-size: 16px;
+  }
 }
 
 input::placeholder,

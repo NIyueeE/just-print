@@ -330,7 +330,9 @@
 
 .uploader__preview-frame {
   width: 100%;
+  /* svh 不随地址栏收放变化，预览框不会在滚动时忽高忽低。 */
   height: clamp(220px, 50vh, 520px);
+  height: clamp(220px, 50svh, 520px);
   background: var(--color-surface);
   border: 1px solid var(--color-border-strong);
   border-radius: var(--radius-sm);
@@ -352,8 +354,14 @@
     padding: var(--space-5) var(--space-3);
   }
 
+  /* 卡片头部的格式/大小在窄屏会换到第二行，换行后不该再被 auto 外边距推到右边。 */
+  .uploader__meta {
+    margin-left: 0;
+  }
+
   .uploader__preview-frame {
     height: clamp(200px, 36vh, 420px);
+    height: clamp(200px, 36svh, 420px);
   }
 
   .uploader__actions .primary {

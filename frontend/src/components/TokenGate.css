@@ -2,15 +2,20 @@
 
 .token-gate {
   position: relative;
-  display: grid;
+  display: flex;
+  /* 旧浏览器兜底后依次升级：dvh 跟随地址栏收放，svh 保证首屏稳定。 */
+  min-height: 100vh;
   min-height: 100svh;
   min-height: 100dvh;
   padding: calc(var(--space-5) + env(safe-area-inset-top))
     calc(var(--space-5) + env(safe-area-inset-right))
     calc(var(--space-5) + env(safe-area-inset-bottom))
     calc(var(--space-5) + env(safe-area-inset-left));
-  overflow: hidden;
-  place-items: center;
+  /* 横屏短视口里卡片可能比屏幕高：必须能滚动，否则错误提示和按钮会被裁掉。 */
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
 }
 
 .token-gate::before,
@@ -43,6 +48,8 @@
   flex-direction: column;
   gap: var(--space-4);
   width: min(420px, 100%);
+  /* flex + auto 外边距：放得下时居中，放不下时从顶部开始并允许滚动。 */
+  margin: auto;
   padding: var(--space-7) var(--space-7);
   box-shadow: var(--shadow-md);
   text-align: center;
@@ -154,5 +161,30 @@
 
   .token-gate__field input {
     padding-right: calc(var(--control-h-sm) + var(--space-2));
+  }
+}
+
+/* 手机横屏（视口高度 320–480px）：压掉纵向留白，让整张卡片连同错误提示
+   仍然落在首屏内。 */
+@media (orientation: landscape) and (max-height: 480px) {
+  .token-gate {
+    padding: calc(var(--space-3) + env(safe-area-inset-top))
+      calc(var(--space-4) + env(safe-area-inset-right))
+      calc(var(--space-3) + env(safe-area-inset-bottom))
+      calc(var(--space-4) + env(safe-area-inset-left));
+  }
+
+  .token-gate__card {
+    gap: var(--space-3);
+    padding: var(--space-4) var(--space-5);
+  }
+
+  .token-gate__logo svg {
+    width: 52px;
+    height: 52px;
+  }
+
+  .token-gate__title {
+    font-size: var(--text-xl);
   }
 }

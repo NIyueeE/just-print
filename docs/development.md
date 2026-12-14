@@ -116,6 +116,33 @@ CI：推 tag 时先跑完整门禁，通过后才构建推送镜像并创建 Git
 
 更多实现细节见 [architecture.md](architecture.md)。
 
+## 响应式与浏览器兼容约定
+
+没有一套断点能同时覆盖所有设备与浏览器。下面这些约束能挡住大多数塌版，
+改动前端布局时按它们自查：
+
+- 宽度交给流式布局：栅格用 `minmax(0, 1fr)`，尺寸用 `min()` / `clamp()`；
+  断点（640px、1080px）只决定单栏还是双栏、触控控件多高，不按设备型号分支。
+- 视口高度先写 `vh` 兜底，再按需要升级到 `svh` / `dvh`：会跟随地址栏收放的
+  地方用 `dvh`，需要高度稳定的（预览框、通知高度上限）用 `svh`。
+- `viewport-fit=cover` 与四边 `env(safe-area-inset-*)` 一起用。横屏时刘海在
+  左右两侧，只留顶部安全区会把按钮放进被遮挡的区域。
+- 判断触屏用 `(pointer: coarse)` / `(hover: none)`，别用视口宽度。iOS 对字号
+  小于 16px 的表单控件会在聚焦时放大整页，所以触屏媒体查询里统一 16px。
+- 新特性都带降级：`color-mix()`、`backdrop-filter` 用 `@supports` 包住。
+  顶栏的半透明背景依赖毛玻璃，没有毛玻璃就落回不透明底色，否则滚动内容会
+  直接压在标题上。
+- 短视口单独处理：`(orientation: landscape) and (max-height: 520px)` 下取消
+  顶栏吸顶、压缩纵向留白；登录页整页可滚动，对话框只让摘要区滚动、操作按钮
+  固定在面板底部。
+- 折叠屏用 `horizontal-viewport-segments` 做渐进增强：双栏间距按铰链宽度计算，
+  不支持的浏览器只是少这一层。
+
+常规核对尺寸：320×568、390×844、568×320 与 844×390（横屏）、344×882 与
+673×841（折叠屏外屏/展开）、768×1024、1024×768、1280×800。同一组尺寸在
+Chromium、Firefox、WebKit 上各跑一遍；引擎差异集中在原生控件外观与滚动条宽度，
+布局由上面的约束保证。截图方法见下一节。
+
 ## 前端视觉检查（无容器环境）
 
 宿主机没有 CUPS / LibreOffice 时，真实后端无法提供可用数据（`/api/printers`
@@ -172,6 +199,10 @@ chromium --headless=new --disable-gpu --no-sandbox --hide-scrollbars \
   `fullPage: true` 或先 `scrollTo` 到底部。
 - 未上传文档时「提交打印」按钮置灰，先完成上传再点；按钮按文案定位时用
   `hasText` 而非精确文本（按钮内还包含图标）。
+- 跨引擎复核用 Playwright 自带的 Firefox 与 WebKit 构建
+  （`npx playwright install firefox webkit`），同一份脚本换启动器即可。WebKit
+  能覆盖 Safari 的网格与对话框布局，但模拟不了 iOS 的地址栏收放、刘海安全区和
+  软键盘。
 
 ### 4. 分析截图
 
@@ -184,4 +215,3 @@ chromium --headless=new --disable-gpu --no-sandbox --hide-scrollbars \
 ### 5. 清理
 
 结束后停掉 Vite 与 mock 进程；截图保留在 `/tmp` 即可，不进入仓库。
-

@@ -117,6 +117,7 @@
     bottom: calc(var(--space-4) + env(safe-area-inset-bottom));
     width: min(560px, 100% - (var(--space-4) * 2));
     /* 错误通知不会自动消失，窄屏上堆高了会盖住整屏内容，这里限制高度并可滚动。 */
+    max-height: 60vh;
     max-height: 60svh;
     overflow-y: auto;
     overscroll-behavior: contain;

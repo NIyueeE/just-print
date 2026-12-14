@@ -37,7 +37,8 @@ Docker and Podman.
   (fail-closed); security headers and CSP are on by default.
 - `/healthz` liveness, `/readyz` readiness and `/api/metrics` Prometheus metrics.
 - Gruvbox-themed frontend with upload, preview, controls and job states, plus
-  dark/light themes and full keyboard operation.
+  dark/light themes and full keyboard operation. The layout adapts to phone
+  portrait and landscape, foldables and display cutouts.
 
 ## Quick start
 
