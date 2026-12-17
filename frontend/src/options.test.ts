@@ -41,7 +41,7 @@ describe('A4 / 双面长边 识别', () => {
 })
 
 describe('默认选项推导', () => {
-  it('prefers A4, duplex long edge and the highest resolution', () => {
+  it('prefers A4 and duplex long edge, but keeps the printer resolution default', () => {
     const printer = makePrinter({
       media: {
         kind: 'keyword',
@@ -78,7 +78,7 @@ describe('默认选项推导', () => {
     expect(deriveDefaults(printer)).toEqual({
       media: 'iso_a4_210x297mm',
       sides: 'two-sided-long-edge',
-      'printer-resolution': '1200x1200dpi',
+      'printer-resolution': '300x300dpi',
       copies: '1',
       'number-up': '1',
       'print-quality': 'normal',
@@ -96,29 +96,38 @@ describe('默认选项推导', () => {
     expect(deriveDefaults(printer)).toEqual({ media: 'na_letter_8.5x11in' })
   })
 
-  it('picks the largest keyword resolution and the largest enum resolution', () => {
+  it('uses the printer default resolution instead of forcing the highest value', () => {
     expect(
       defaultOptionValue('printer-resolution', {
         kind: 'keyword',
         default: '300dpi',
         values: ['300dpi', '600dpi', '1200dpi'],
       }),
-    ).toBe('1200dpi')
+    ).toBe('300dpi')
 
     expect(
       defaultOptionValue('printer-resolution', {
         kind: 'enum',
-        default: 'draft',
+        default: 'normal',
         values: [
           { value: 150, name: 'draft' },
           { value: 1200, name: 'high' },
           { value: 600, name: 'normal' },
         ],
       }),
-    ).toBe('high')
+    ).toBe('normal')
+
+    // 默认值缺失或不在列表里时回退到第一个合法值，不猜最高档。
+    expect(
+      defaultOptionValue('printer-resolution', {
+        kind: 'keyword',
+        default: null,
+        values: ['300dpi', '600dpi', '1200dpi'],
+      }),
+    ).toBe('300dpi')
   })
 
-  it('uses min for integer without default and max for resolution integers', () => {
+  it('uses min for integer without default and first choice for resolution integers', () => {
     expect(defaultOptionValue('copies', { kind: 'integer', default: null, min: 1, max: 99 })).toBe(
       '1',
     )
@@ -129,7 +138,14 @@ describe('默认选项推导', () => {
         min: 150,
         max: 1200,
       }),
-    ).toBe('1200')
+    ).toBe('150')
+    expect(
+      defaultOptionValue('printer-resolution', {
+        kind: 'integer_choices',
+        default: '600',
+        values: [300, 600, 1200],
+      }),
+    ).toBe('600')
   })
 
   it('keeps A4 keyword values in option choices and translates labels', () => {

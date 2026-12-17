@@ -405,22 +405,28 @@ impl CupsClient {
     ///
     /// CUPS 不可达、超时或协议错误时返回 [`CupsError`]。
     pub async fn list_jobs(&self, printer_name: &str) -> Result<Vec<JobInfo>, CupsError> {
+        self.list_jobs_with(printer_name, "all").await
+    }
+
+    /// 只列出打印机上尚未结束的任务（排队/打印中）。
+    ///
+    /// 前端每 3 秒轮询一次活动任务；只取未结束的任务后，CUPS 的历史记录
+    /// 不再被反复序列化、传输与解析。历史再多也不会拖慢轮询。
+    ///
+    /// # Errors
+    ///
+    /// 同 [`CupsClient::list_jobs`]。
+    pub async fn list_active_jobs(&self, printer_name: &str) -> Result<Vec<JobInfo>, CupsError> {
+        self.list_jobs_with(printer_name, "not-completed").await
+    }
+
+    async fn list_jobs_with(
+        &self,
+        printer_name: &str,
+        which_jobs: &str,
+    ) -> Result<Vec<JobInfo>, CupsError> {
         let uri = self.printer_uri(printer_name)?;
-        let mut request =
-            IppRequestResponse::new(IppVersion::v1_1(), Operation::GetJobs, Some(uri.clone()))
-                .map_err(CupsError::from)?;
-        add_keyword_attribute(&mut request, "which-jobs", "all")?;
-        add_name_attribute(&mut request, "requesting-user-name", CUPS_USER)?;
-        add_requested_attributes(
-            &mut request,
-            &[
-                "job-id",
-                "job-name",
-                "job-state",
-                "job-state-reasons",
-                "time-at-creation",
-            ],
-        )?;
+        let request = get_jobs_request(&uri, which_jobs)?;
         let response = self.send(request, &uri, "get-jobs").await?;
         let mut jobs = Vec::new();
         for group in response.attributes().groups_of(DelimiterTag::JobAttributes) {
@@ -596,12 +602,47 @@ fn status_message(response: &IppRequestResponse) -> String {
         .unwrap_or_default()
 }
 
+/// 构造 `Get-Jobs` 请求：限制为本服务用户的任务，并按调用方指定 `which-jobs`。
+fn get_jobs_request(uri: &Uri, which_jobs: &str) -> Result<IppRequestResponse, CupsError> {
+    let mut request =
+        IppRequestResponse::new(IppVersion::v1_1(), Operation::GetJobs, Some(uri.clone()))
+            .map_err(CupsError::from)?;
+    add_keyword_attribute(&mut request, "which-jobs", which_jobs)?;
+    // 本服务只用固定用户提交任务；限制为自己的任务，避免其他用户的历史
+    // 任务被一并拉取（在共享 CUPS 上尤其明显）。
+    add_boolean_attribute(&mut request, "my-jobs", true)?;
+    add_name_attribute(&mut request, "requesting-user-name", CUPS_USER)?;
+    add_requested_attributes(
+        &mut request,
+        &[
+            "job-id",
+            "job-name",
+            "job-state",
+            "job-state-reasons",
+            "time-at-creation",
+        ],
+    )?;
+    Ok(request)
+}
+
 fn add_keyword_attribute(
     request: &mut IppRequestResponse,
     name: &str,
     value: &str,
 ) -> Result<(), CupsError> {
     let attribute = IppAttribute::with_name(name, IppValue::new_keyword(value)?)?;
+    request
+        .attributes_mut()
+        .add(DelimiterTag::OperationAttributes, attribute);
+    Ok(())
+}
+
+fn add_boolean_attribute(
+    request: &mut IppRequestResponse,
+    name: &str,
+    value: bool,
+) -> Result<(), CupsError> {
+    let attribute = IppAttribute::with_name(name, IppValue::Boolean(value))?;
     request
         .attributes_mut()
         .add(DelimiterTag::OperationAttributes, attribute);
@@ -924,6 +965,33 @@ mod tests {
         assert_eq!(job.name.as_deref(), Some("report.pdf"));
         assert_eq!(job.status, JobStatus::Completed);
         assert_eq!(job.created_at_ms, 1_785_833_607_000);
+    }
+
+    #[test]
+    fn active_job_query_asks_cups_for_unfinished_own_jobs() {
+        let Ok(uri) = "ipp://127.0.0.1:631/printers/PDF".parse::<Uri>() else {
+            return;
+        };
+        let Ok(request) = super::get_jobs_request(&uri, "not-completed") else {
+            return;
+        };
+        let bytes = request.to_bytes();
+        let Ok((_header, parsed, _reader)) =
+            IppParser::new(std::io::Cursor::new(bytes)).parse_parts()
+        else {
+            return;
+        };
+        let Some(group) = parsed.first_of(DelimiterTag::OperationAttributes) else {
+            return;
+        };
+        assert!(matches!(
+            group.get("which-jobs").map(IppAttribute::value),
+            Some(IppValue::Keyword(value)) if value.as_str() == "not-completed"
+        ));
+        assert!(matches!(
+            group.get("my-jobs").map(IppAttribute::value),
+            Some(IppValue::Boolean(true))
+        ));
     }
 
     #[test]

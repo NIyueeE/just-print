@@ -52,32 +52,61 @@ export function createNotice(kind: NoticeKind, message: string): Notice {
 /* 上传                                                                        */
 /* -------------------------------------------------------------------------- */
 
-export type UploadPhase = 'empty' | 'selected' | 'uploading' | 'converting' | 'ready' | 'error'
-export type PreviewStatus = 'idle' | 'loading' | 'ready' | 'error'
+export type UploadPhase = 'selected' | 'queued' | 'uploading' | 'converting' | 'ready' | 'error'
 
-export interface UploadState {
-  phase: UploadPhase
+/** 待上传/已上传的一个文件。 */
+export interface UploadItem {
+  /** 本地稳定 id（与服务器文件 id 无关）。 */
+  id: string
+  /** 选择时的文件指纹（名称+大小+修改时间），用于去重；原始文件释放后仍保留。 */
+  identity: string
   file: File | null
+  name: string
+  size: number
+  phase: UploadPhase
   /** 0–100，100 表示请求体已发完、正在服务端转换。 */
   progress: number
   result: UploadResult | null
-  previewUrl: string | null
-  previewStatus: PreviewStatus
-  previewError: string | null
   error: string | null
 }
 
-function emptyUpload(): UploadState {
-  return {
-    phase: 'empty',
-    file: null,
-    progress: 0,
-    result: null,
-    previewUrl: null,
-    previewStatus: 'idle',
-    previewError: null,
-    error: null,
-  }
+export type PreviewStatus = 'idle' | 'loading' | 'ready' | 'error'
+
+/** 同一时刻只保留一个 PDF 预览，避免多个 iframe 同时占内存与解码。 */
+export interface UploadPreview {
+  itemId: string
+  fileId: string
+  status: PreviewStatus
+  url: string | null
+  error: string | null
+}
+
+export interface UploadsState {
+  items: UploadItem[]
+  preview: UploadPreview | null
+  /** 批量选择时的整体提示（校验/数量上限），与单文件错误分开。 */
+  error: string | null
+}
+
+function emptyUploads(): UploadsState {
+  return { items: [], preview: null, error: null }
+}
+
+function updateUpload(
+  state: AppState,
+  id: string,
+  update: (item: UploadItem) => UploadItem,
+): AppState {
+  let changed = false
+  const items = state.uploads.items.map((item) => {
+    if (item.id !== id) {
+      return item
+    }
+    const next = update(item)
+    changed = changed || next !== item
+    return next
+  })
+  return changed ? { ...state, uploads: { ...state.uploads, items } } : state
 }
 
 /* -------------------------------------------------------------------------- */
@@ -98,10 +127,15 @@ export interface JobsState {
   lastUpdatedMs: number | null
 }
 
-export interface PendingPrint {
+export interface PendingPrintItem {
   payload: PrintPayload
-  printerName: string
   fileName: string
+}
+
+export interface PendingPrint {
+  /** 这一批文件共用一台打印机与一组选项，每个文件各提交一个 CUPS 任务。 */
+  items: PendingPrintItem[]
+  printerName: string
   /** key 为 IPP 选项键（用于 Tooltip 解释），文件/打印机等行传 null。 */
   summary: { key: string | null; label: string; value: string }[]
 }
@@ -120,7 +154,7 @@ export interface AppState {
   /** 因 401 被强制退出登录时的说明文案。 */
   authMessage: string | null
   notices: Notice[]
-  upload: UploadState
+  uploads: UploadsState
   formats: Formats | null
   formatsError: string | null
   printers: PrintersState
@@ -135,7 +169,7 @@ export function createInitialState(token: string = getStoredToken()): AppState {
     token,
     authMessage: null,
     notices: [],
-    upload: emptyUpload(),
+    uploads: emptyUploads(),
     formats: null,
     formatsError: null,
     printers: { items: [], status: 'idle', refreshing: false, error: null },
@@ -166,17 +200,20 @@ export type Action =
   | { type: 'notice/clear' }
   | { type: 'formats/loaded'; formats: Formats }
   | { type: 'formats/error'; message: string }
-  | { type: 'upload/select'; file: File | null }
-  | { type: 'upload/start' }
-  | { type: 'upload/progress'; percent: number }
-  | { type: 'upload/converting' }
-  | { type: 'upload/success'; result: UploadResult }
-  | { type: 'upload/error'; message: string }
-  | { type: 'upload/error-dismiss' }
+  | { type: 'upload/add'; items: UploadItem[] }
+  | { type: 'upload/remove'; id: string }
+  | { type: 'upload/start'; id: string }
+  | { type: 'upload/progress'; id: string; percent: number }
+  | { type: 'upload/success'; id: string; result: UploadResult }
+  | { type: 'upload/error'; id: string; message: string }
+  | { type: 'upload/requeue'; id: string }
+  | { type: 'upload/error-clear' }
+  | { type: 'upload/error-set'; message: string }
   | { type: 'upload/reset' }
-  | { type: 'upload/preview-loading' }
-  | { type: 'upload/preview-ready'; url: string }
-  | { type: 'upload/preview-error'; message: string }
+  | { type: 'upload/preview-loading'; itemId: string; fileId: string }
+  | { type: 'upload/preview-ready'; itemId: string; fileId: string; url: string }
+  | { type: 'upload/preview-error'; itemId: string; fileId: string; message: string }
+  | { type: 'upload/preview-close' }
   | { type: 'printers/loading' }
   | { type: 'printers/loaded'; printers: Printer[] }
   | { type: 'printers/refreshing'; value: boolean }
@@ -286,12 +323,15 @@ export type StepState = 'done' | 'active' | 'todo'
 
 /** 上传 → 打印 → 任务状态 的步骤状态，完全由全局状态派生。 */
 export function deriveSteps(state: AppState): StepState[] {
-  const uploadDone = state.upload.result !== null
+  const hasReady = state.uploads.items.some((item) => item.result !== null)
+  const uploading = state.uploads.items.some(
+    (item) => item.phase === 'uploading' || item.phase === 'converting' || item.phase === 'queued',
+  )
   const hasJobs = state.jobs.views.length > 0
   const hasActiveJob = state.jobs.views.some((job) => isActiveJobStatus(job.status))
 
-  const first: StepState = uploadDone ? 'done' : 'active'
-  const second: StepState = hasJobs ? 'done' : uploadDone ? 'active' : 'todo'
+  const first: StepState = hasReady ? (uploading ? 'active' : 'done') : 'active'
+  const second: StepState = hasJobs ? 'done' : hasReady && !uploading ? 'active' : 'todo'
   const third: StepState = !hasJobs ? 'todo' : hasActiveJob ? 'active' : 'done'
   return [first, second, third]
 }
@@ -318,11 +358,18 @@ export function appReducer(state: AppState, action: Action): AppState {
     case 'auth/logout':
       return resetSession('', null)
 
-    case 'notice/add':
+    case 'notice/add': {
+      const duplicate = state.notices.some(
+        (notice) => notice.kind === action.notice.kind && notice.message === action.notice.message,
+      )
+      if (duplicate) {
+        return state
+      }
       return {
         ...state,
         notices: [...state.notices, action.notice].slice(-MAX_NOTICES),
       }
+    }
 
     case 'notice/dismiss':
       return { ...state, notices: state.notices.filter((notice) => notice.id !== action.id) }
@@ -336,102 +383,123 @@ export function appReducer(state: AppState, action: Action): AppState {
     case 'formats/error':
       return { ...state, formatsError: action.message }
 
-    case 'upload/select':
+    case 'upload/add':
       return {
         ...state,
-        upload: {
-          ...emptyUpload(),
-          file: action.file,
-          phase: action.file ? 'selected' : 'empty',
+        uploads: {
+          ...state.uploads,
+          items: [...state.uploads.items, ...action.items],
+          error: null,
         },
         print: { ...state.print, error: null, retryable: false, retryAfterMs: null },
       }
 
-    case 'upload/start':
+    case 'upload/remove':
       return {
         ...state,
-        upload: {
-          ...state.upload,
-          phase: 'uploading',
-          progress: 0,
-          error: null,
-          result: null,
-          previewUrl: null,
-          previewStatus: 'idle',
-          previewError: null,
+        uploads: {
+          ...state.uploads,
+          items: state.uploads.items.filter((item) => item.id !== action.id),
+          preview: state.uploads.preview?.itemId === action.id ? null : state.uploads.preview,
         },
       }
+
+    case 'upload/start':
+      return updateUpload(state, action.id, (item) => ({
+        ...item,
+        phase: 'uploading',
+        progress: 0,
+        error: null,
+        result: null,
+      }))
 
     case 'upload/progress':
-      return {
-        ...state,
-        upload: {
-          ...state.upload,
-          phase: action.percent >= 100 ? 'converting' : 'uploading',
-          progress: action.percent,
-        },
-      }
-
-    case 'upload/converting':
-      return { ...state, upload: { ...state.upload, phase: 'converting', progress: 100 } }
+      return updateUpload(state, action.id, (item) => ({
+        ...item,
+        phase: action.percent >= 100 ? 'converting' : 'uploading',
+        progress: action.percent,
+      }))
 
     case 'upload/success':
-      return {
-        ...state,
-        upload: {
-          ...state.upload,
-          phase: 'ready',
-          progress: 100,
-          result: action.result,
-          error: null,
-          previewStatus: 'loading',
-          previewError: null,
-        },
-      }
+      return updateUpload(state, action.id, (item) => ({
+        ...item,
+        phase: 'ready',
+        progress: 100,
+        result: action.result,
+        error: null,
+      }))
 
     case 'upload/error':
-      return { ...state, upload: { ...state.upload, phase: 'error', error: action.message } }
+      return updateUpload(state, action.id, (item) => ({
+        ...item,
+        phase: 'error',
+        error: action.message,
+      }))
 
-    case 'upload/error-dismiss':
-      // 关闭错误提示必须保留当前内容：第二次上传失败时，第一次已经转换好的
-      // PDF 与预览仍然有效（服务端文件有 30 分钟 TTL），一并清掉会让用户
-      // 白白重新上传一次。按已有结果回到对应阶段，而不是 emptyUpload()。
-      return {
-        ...state,
-        upload: {
-          ...state.upload,
-          error: null,
-          phase:
-            state.upload.result !== null
-              ? 'ready'
-              : state.upload.file !== null
-                ? 'selected'
-                : 'empty',
-        },
-      }
+    case 'upload/requeue':
+      return updateUpload(state, action.id, (item) => ({
+        ...item,
+        phase: 'selected',
+        progress: 0,
+        error: null,
+      }))
+
+    case 'upload/error-clear':
+      return { ...state, uploads: { ...state.uploads, error: null } }
+
+    case 'upload/error-set':
+      return { ...state, uploads: { ...state.uploads, error: action.message } }
 
     case 'upload/reset':
-      return { ...state, upload: emptyUpload() }
+      return { ...state, uploads: emptyUploads() }
 
     case 'upload/preview-loading':
-      return { ...state, upload: { ...state.upload, previewStatus: 'loading', previewError: null } }
+      return {
+        ...state,
+        uploads: {
+          ...state.uploads,
+          preview: {
+            itemId: action.itemId,
+            fileId: action.fileId,
+            status: 'loading',
+            url: null,
+            error: null,
+          },
+        },
+      }
 
     case 'upload/preview-ready':
       return {
         ...state,
-        upload: {
-          ...state.upload,
-          previewUrl: action.url,
-          previewStatus: 'ready',
-          previewError: null,
+        uploads: {
+          ...state.uploads,
+          preview: {
+            itemId: action.itemId,
+            fileId: action.fileId,
+            status: 'ready',
+            url: action.url,
+            error: null,
+          },
         },
       }
 
     case 'upload/preview-error':
       return {
         ...state,
-        upload: { ...state.upload, previewStatus: 'error', previewError: action.message },
+        uploads: {
+          ...state.uploads,
+          preview: {
+            itemId: action.itemId,
+            fileId: action.fileId,
+            status: 'error',
+            url: null,
+            error: action.message,
+          },
+        },
       }
+
+    case 'upload/preview-close':
+      return { ...state, uploads: { ...state.uploads, preview: null } }
 
     case 'printers/loading':
       return { ...state, printers: { ...state.printers, status: 'loading' } }

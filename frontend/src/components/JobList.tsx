@@ -273,13 +273,17 @@ export function JobList() {
           }))
         : Object.entries(job.options).map(([key, value]) => ({ key, label: key, value }))
     const pending: PendingPrint = {
-      payload: {
-        file_id: job.file_id,
-        printer_id: job.printer_id,
-        options: job.options,
-      },
+      items: [
+        {
+          payload: {
+            file_id: job.file_id,
+            printer_id: job.printer_id,
+            options: job.options,
+          },
+          fileName: job.file_name ?? job.name ?? '文档',
+        },
+      ],
       printerName: printer?.name ?? job.printer_id,
-      fileName: job.file_name ?? job.name ?? '文档',
       summary,
     }
     // 重新打印是新的逻辑尝试：先清空旧幂等键，再走确认对话框。
@@ -346,7 +350,7 @@ export function JobList() {
         </div>
       ) : null}
 
-      <ul class="jobs__list" aria-live="polite" aria-busy={jobs.polling}>
+      <ul class="jobs__list" aria-busy={jobs.polling}>
         {jobs.views.map((job) => {
           const status = displayStatus(job)
           const printerName =

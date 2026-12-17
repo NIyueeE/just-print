@@ -10,9 +10,15 @@ mkdir -p /var/spool/cups-pdf
 chown lp:lp /var/spool/cups-pdf 2>/dev/null || true
 
 # 可选：局域网 IPP Everywhere 自动发现依赖 mDNS / Avahi。
+# 重启同一命名空间或宿主已提供 D-Bus 时 system bus socket 已存在；启动失败也不该
+# 让整个容器退出——CUPS 和打印本身不依赖它们。
 if [ "${JUST_PRINT_DISCOVER_IPP:-0}" = "1" ]; then
-  dbus-daemon --system --fork
-  avahi-daemon --daemonize --no-chroot
+  if [ ! -S /run/dbus/system_bus_socket ]; then
+    dbus-daemon --system --fork || echo "warning: D-Bus 启动失败，跳过 Avahi 初始化" >&2
+  fi
+  if [ -S /run/dbus/system_bus_socket ]; then
+    avahi-daemon --daemonize --no-chroot || echo "warning: Avahi 启动失败，局域网发现不可用" >&2
+  fi
 fi
 
 # 启动 CUPS 并等待调度器就绪。

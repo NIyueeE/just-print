@@ -195,3 +195,13 @@
     width: auto;
   }
 }
+
+/* 批量打印时逐个列出文件；列表较长时由 .dialog__scroll 统一滚动。 */
+.confirm-files {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  padding-left: 1.1em;
+  overflow-wrap: anywhere;
+}

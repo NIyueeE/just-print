@@ -148,10 +148,23 @@ export function App() {
       >
         {confirmation !== null ? (
           <dl class="confirm-summary">
-            <div class="confirm-summary__row">
-              <dt>文件</dt>
-              <dd>{confirmation.fileName}</dd>
-            </div>
+            {confirmation.items.length === 1 ? (
+              <div class="confirm-summary__row">
+                <dt>文件</dt>
+                <dd>{confirmation.items[0].fileName}</dd>
+              </div>
+            ) : (
+              <div class="confirm-summary__row">
+                <dt>文件（{confirmation.items.length} 个）</dt>
+                <dd>
+                  <ul class="confirm-files">
+                    {confirmation.items.map((item) => (
+                      <li key={item.payload.file_id}>{item.fileName}</li>
+                    ))}
+                  </ul>
+                </dd>
+              </div>
+            )}
             <div class="confirm-summary__row">
               <dt>打印机</dt>
               <dd>{confirmation.printerName}</dd>

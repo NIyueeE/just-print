@@ -3,12 +3,13 @@
  *
  * 产品预设（有意保留，不改为“留空交给 CUPS”）：
  *   - `media` 优先 A4（值中含 `a4`，如 iso_a4_210x297mm）；
- *   - `sides` 优先双面长边（two-sided-long-edge）；
- *   - `printer-resolution` 优先最高 DPI。
- * 其余选项回退到服务端 default，再回退到第一个合法值。
+ *   - `sides` 优先双面长边（two-sided-long-edge）。
+ * 分辨率不预设最高值：它直接决定 CUPS 过滤链的逐页栅格化量，强制 1200dpi
+ * 会让页面之间的输出间隔显著变长。未选择时采用打印机上报的默认分辨率，再
+ * 回退到第一个合法值。其余选项同样回退到服务端 default，再回退到第一个合法值。
  * ========================================================================== */
 
-import type { EnumOptionValue, OptionSpec, Printer, ResolutionValue } from './api'
+import type { EnumOptionValue, OptionSpec, Printer } from './api'
 
 /** IPP 选项展示顺序；未列出的键排在其后。 */
 const OPTION_ORDER: readonly string[] = [
@@ -137,50 +138,12 @@ export function isDuplexLongEdgeValue(value: string): boolean {
   return DUPLEX_LONG_EDGE.has(normalizeToken(value))
 }
 
-function isResolutionKey(key: string): boolean {
-  return /resolution|dpi/i.test(key)
-}
-
-function resolutionScore(value: string): number {
-  const match = /(\d{2,5})/.exec(value)
-  return match ? Number(match[1]) : -1
-}
-
-function highestByDpi(values: readonly string[]): string | null {
-  let best: string | null = null
-  let bestScore = -1
-  for (const value of values) {
-    const score = resolutionScore(value)
-    if (score > bestScore) {
-      bestScore = score
-      best = value
-    }
-  }
-  return bestScore > 0 ? best : null
-}
-
-function highestResolution(values: readonly ResolutionValue[]): ResolutionValue | null {
-  let best: ResolutionValue | null = null
-  let bestScore = -1
-  for (const value of values) {
-    const score = value.cross_feed * value.feed
-    if (score > bestScore) {
-      bestScore = score
-      best = value
-    }
-  }
-  return best
-}
-
 function preferredKeyword(key: string, values: readonly string[]): string | null {
   if (key === 'media') {
     return values.find(isA4Value) ?? null
   }
   if (key === 'sides') {
     return values.find(isDuplexLongEdgeValue) ?? null
-  }
-  if (isResolutionKey(key)) {
-    return highestByDpi(values)
   }
   return null
 }
@@ -191,15 +154,6 @@ function preferredEnum(key: string, values: readonly EnumOptionValue[]): string 
   }
   if (key === 'sides') {
     return values.find((value) => isDuplexLongEdgeValue(value.name))?.name ?? null
-  }
-  if (isResolutionKey(key)) {
-    let best: EnumOptionValue | null = null
-    for (const value of values) {
-      if (best === null || value.value > best.value) {
-        best = value
-      }
-    }
-    return best?.name ?? null
   }
   return null
 }
@@ -242,24 +196,17 @@ export function defaultOptionValue(key: string, spec: OptionSpec): string | null
       )
     }
     case 'integer':
-      if (isResolutionKey(key)) {
-        return String(spec.max)
-      }
       return spec.default ?? String(spec.min)
     case 'integer_choices': {
       if (spec.values.length === 0) {
         return spec.default
       }
-      if (isResolutionKey(key)) {
-        return String(Math.max(...spec.values))
-      }
       const choices = spec.values.map((value) => String(value))
       return matchChoice(choices, spec.default) ?? spec.values[0]?.toString() ?? null
     }
     case 'resolution': {
-      const best = highestResolution(spec.values)
       const labels = spec.values.map((value) => value.label)
-      return best?.label ?? matchChoice(labels, spec.default) ?? spec.values[0]?.label ?? null
+      return matchChoice(labels, spec.default) ?? spec.values[0]?.label ?? null
     }
   }
 }

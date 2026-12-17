@@ -195,6 +195,14 @@ async fn run_submission(
                 CupsError::NotFound => AppError::PrinterNotFound,
                 other => AppError::from(other),
             };
+            // CUPS 明确拒绝且原因是打印机不存在/已停止/不接收任务时，缓存快照
+            // 已经过期：立即丢弃，下一次请求拿到真实状态，而不是再撞 10 秒旧快照。
+            if matches!(
+                error,
+                AppError::PrinterNotFound | AppError::PrinterUnavailable(_)
+            ) {
+                state.cups.invalidate_printers().await;
+            }
             // 只有「CUPS 可能已受理、只是结果没拿到」的错误才需要对账；CUPS 明确
             // 拒绝（状态码、参数错误、打印机不存在）时任务一定没有创建。
             let Some(token) = token.as_deref().filter(|_| is_uncertain(&error)) else {

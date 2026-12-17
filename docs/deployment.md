@@ -97,7 +97,7 @@ Tmpfs=/tmp
 | `JUST_PRINT_IDEMPOTENCY_TTL_SECS` | `600` | 幂等键保留时长（秒） |
 | `JUST_PRINT_IDEMPOTENCY_WAIT_SECS` | `15` | 同键重试等待在途请求完成的最长时间（秒）；超时才回 `409` + `Retry-After` |
 | `JUST_PRINT_REQUEST_TIMEOUT_SECS` | `300` | 单个 HTTP 请求处理超时（秒） |
-| `JUST_PRINT_SHUTDOWN_TIMEOUT_SECS` | `30` | 停机时等待在途打印提交完成对账的上限（秒） |
+| `JUST_PRINT_SHUTDOWN_TIMEOUT_SECS` | `30` | 停机收尾总预算（秒）：在途 HTTP 连接最多占用一半，其余用于等待已受理的打印提交完成对账 |
 | `JUST_PRINT_READY_TIMEOUT_SECS` | `3` | `/readyz` 查询 CUPS 的超时（秒）；应短于容器健康检查的 5 秒超时 |
 | `RUST_LOG` | `info` | tracing 日志过滤（如 `just_print=debug`） |
 
@@ -115,7 +115,7 @@ Quadlet / env 示例只保留必填项，可选项均以注释列出。
 编排器/容器运行时的停止宽限期应大于 `JUST_PRINT_SHUTDOWN_TIMEOUT_SECS`（默认
 30 秒）。Docker 使用 `--stop-timeout 45`；Compose 示例设置
 `stop_grace_period: 45s`；Quadlet 示例设置 `TimeoutStopSec=45`。否则运行时会在
-在途打印提交完成对账前发送 SIGKILL。
+HTTP 连接关闭或打印提交完成对账前发送 SIGKILL。
 
 ## 打印机配置
 
@@ -228,6 +228,16 @@ grep 'Ghostscript command line' /var/log/cups/error_log | tail -1   # 看 -r 是
 
 只有 CUPS 中可见的打印机会出现在 `/api/printers`；前端控制项直接来自 IPP 的
 `*-supported` / `*-default` 打印机属性，而不是 PPD / `lpoptions` 名称或 PJL 能力查询。
+
+### 逐页打印间隔很长
+
+分辨率越高，容器里的 CUPS 过滤器需要为每一页生成的光栅数据越多。默认选最高档
+（例如 1200dpi）时，CPU 跟不上打印机速度，就会在两张纸之间出现长等待。Web 界面
+从 v0.5.0 起默认使用打印机上报的分辨率，用户仍可手动选择更高档位。
+
+如果降到打印机默认分辨率仍然间隔明显，可以对比单面与双面是否只在双面时出现：
+只在双面时出现通常是打印机换面或等待墨水干燥，与容器无关。需要确认是渲染慢还是
+设备等待时，查看容器内 `/var/log/cups/error_log` 中相邻页面的过滤器时间戳。
 
 ## 可观测性
 

@@ -19,7 +19,13 @@ import {
 } from './api'
 import { useAuthGuard } from './hooks/useAuthGuard'
 import { printFingerprint, resolveAttempt } from './idempotency'
-import { createNotice, useAppDispatch, useAppState, type PendingPrint } from './state'
+import {
+  createNotice,
+  useAppDispatch,
+  useAppState,
+  type PendingPrint,
+  type PendingPrintItem,
+} from './state'
 
 /** 503/504/网络错误与 409 幂等冲突的自动重试上限。 */
 export const MAX_SUBMIT_RETRIES = 3
@@ -58,17 +64,17 @@ export function friendlyPrintError(error: unknown): string {
   return errorMessage(error)
 }
 
-export function acceptedJobToView(response: PrintResponse, pending: PendingPrint): JobView {
+export function acceptedJobToView(response: PrintResponse, item: PendingPrintItem): JobView {
   return {
     id: response.job.job_id,
     printer_id: response.job.printer_id,
     name: null,
-    file_id: pending.payload.file_id,
+    file_id: item.payload.file_id,
     file_name: response.job.file_name,
     status: response.job.status,
     error: null,
     created_at_ms: response.job.created_at_ms,
-    options: pending.payload.options,
+    options: item.payload.options,
   }
 }
 
@@ -92,14 +98,14 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
 
 /** 同一幂等键的自动重试：可重试错误指数退避，幂等冲突遵守 Retry-After。 */
 export async function submitWithRetry(
-  pending: PendingPrint,
+  item: PendingPrintItem,
   key: string,
   signal: AbortSignal,
 ): Promise<PrintResponse> {
   let failures = 0
   for (;;) {
     try {
-      return await submitPrint(pending.payload, key, signal)
+      return await submitPrint(item.payload, key, signal)
     } catch (error) {
       if (isAbortError(error)) {
         throw error
@@ -121,6 +127,36 @@ export async function submitWithRetry(
 export interface PrintSubmission {
   submit: (pending: PendingPrint) => Promise<void>
   cancel: () => void
+}
+
+interface FailedItem {
+  fileName: string
+  error: unknown
+}
+
+function failureSummary(pending: PendingPrint, failures: FailedItem[]): string {
+  if (pending.items.length === 1 && failures.length === 1) {
+    return friendlyPrintError(failures[0].error)
+  }
+  const succeeded = pending.items.length - failures.length
+  const details = failures
+    .slice(0, 3)
+    .map((failure) => `${failure.fileName}：${friendlyPrintError(failure.error)}`)
+    .join('；')
+  const more = failures.length > 3 ? ` 等 ${failures.length} 个文件` : ''
+  return succeeded > 0
+    ? `已提交 ${succeeded} 个文件，${failures.length} 个失败：${details}${more}`
+    : `${failures.length} 个文件均未提交：${details}${more}`
+}
+
+function retryAfterOf(failures: FailedItem[]): number | null {
+  let wait: number | null = null
+  for (const failure of failures) {
+    if (failure.error instanceof ApiError && failure.error.retryAfterMs !== null) {
+      wait = Math.max(wait ?? 0, failure.error.retryAfterMs)
+    }
+  }
+  return wait
 }
 
 export function usePrintSubmission(): PrintSubmission {
@@ -148,31 +184,78 @@ export function usePrintSubmission(): PrintSubmission {
   const submit = useCallback(
     async (pending: PendingPrint): Promise<void> => {
       const epoch = currentSessionEpoch()
-      const fingerprint = printFingerprint(pending.payload)
-      const { attempt, reused } = resolveAttempt(attemptRef.current, fingerprint)
+      const { attempt, reused } = resolveAttempt(
+        attemptRef.current,
+        pending.items.map((item) => item.payload),
+      )
       dispatch({ type: 'print/begin', attempt })
 
       const controller = new AbortController()
       controllerRef.current?.abort()
       controllerRef.current = controller
 
+      const failures: FailedItem[] = []
+      const responses: PrintResponse[] = []
       try {
-        const response = await submitWithRetry(pending, attempt.key, controller.signal)
-        if (!isSessionEpochCurrent(epoch)) {
+        for (const item of pending.items) {
+          if (controller.signal.aborted) {
+            throw new DOMException('请求已取消', 'AbortError')
+          }
+          const fingerprint = printFingerprint(item.payload)
+          const key = attempt.keys[fingerprint]
+          if (key === undefined) {
+            throw new Error('缺少打印幂等键')
+          }
+          try {
+            const response = await submitWithRetry(item, key, controller.signal)
+            if (!isSessionEpochCurrent(epoch)) {
+              return
+            }
+            responses.push(response)
+            dispatch({ type: 'jobs/upsert', jobs: [acceptedJobToView(response, item)] })
+          } catch (error) {
+            if (isAbortError(error)) {
+              throw error
+            }
+            if (!isSessionEpochCurrent(epoch)) {
+              return
+            }
+            if (authGuard(error)) {
+              return
+            }
+            failures.push({ fileName: item.fileName, error })
+          }
+        }
+
+        if (failures.length === 0) {
+          dispatch({ type: 'print/settled' })
+          const replayed = responses.filter((response) => response.replayed).length
+          const message =
+            pending.items.length === 1
+              ? responses[0]?.replayed === true
+                ? '该打印请求已提交过，已复用同一个 CUPS 任务。'
+                : reused
+                  ? '打印任务已重新提交给 CUPS。'
+                  : '打印任务已提交给 CUPS。'
+              : `已向打印机提交 ${pending.items.length} 个任务${
+                  replayed > 0 ? `（其中 ${replayed} 个为幂等回放）` : ''
+                }。`
+          dispatch({ type: 'notice/add', notice: createNotice('success', message) })
           return
         }
-        dispatch({ type: 'jobs/upsert', jobs: [acceptedJobToView(response, pending)] })
-        dispatch({ type: 'print/settled' })
+
+        const message = failureSummary(pending, failures)
+        dispatch({
+          type: 'print/error',
+          message,
+          retryable: failures.some(
+            (failure) => isRetryable(failure.error) || isIdempotencyConflict(failure.error),
+          ),
+          retryAfterMs: retryAfterOf(failures),
+        })
         dispatch({
           type: 'notice/add',
-          notice: createNotice(
-            'success',
-            response.replayed
-              ? '该打印请求已提交过，已复用同一个 CUPS 任务。'
-              : reused
-                ? '打印任务已重新提交给 CUPS。'
-                : '打印任务已提交给 CUPS。',
-          ),
+          notice: createNotice('error', `提交打印失败：${message}`),
         })
       } catch (error) {
         if (!isSessionEpochCurrent(epoch)) {

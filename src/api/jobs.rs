@@ -78,7 +78,12 @@ pub async fn list(
         if let Some((printer, _)) = split_job_id(&record.id)
             && !by_printer.contains_key(&printer)
         {
-            let jobs = match state.cups.list_jobs(&printer).await {
+            let listed = if query.active == Some(true) {
+                state.cups.list_active_jobs(&printer).await
+            } else {
+                state.cups.list_jobs(&printer).await
+            };
+            let jobs = match listed {
                 Ok(jobs) => jobs,
                 // 打印机已从 CUPS 移除时不该让整个列表失败：该打印机的任务
                 // 按「已清理」展示，其余打印机的任务照常返回。

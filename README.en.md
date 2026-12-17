@@ -13,6 +13,7 @@ Docker and Podman.
 
 - Single image delivery: backend, frontend, CUPS, LibreOffice and fonts in one.
 - All 172 LibreOffice-readable formats are converted to PDF with online preview.
+- Select several files at once, upload them as a batch and print them with one action; each file becomes its own CUPS job, and retrying a partial failure replays the files that already succeeded.
 - Printers, queues and job states are managed by CUPS; USB printers are
   auto-queued with model-matched vendor PPDs (HPLIP PCL driver bundled), and
   `JUST_PRINT_USB_OPTIONS` lets you declare installable hardware such as a
@@ -31,8 +32,8 @@ Docker and Podman.
   blockquotes are laid out as a document instead of raw source text.
 - Bundled Chinese (Noto CJK) and Symbola emoji fonts, so emoji never render as
   tofu boxes.
-- The frontend pre-fills print options with common preferences (A4, highest
-  resolution, long-edge duplex) and asks for confirmation before printing.
+- The frontend pre-fills print options with common preferences (A4, long-edge
+  duplex, the printer's default resolution) and asks for confirmation before printing.
 - Bearer single-token access; the service refuses to start without a token
   (fail-closed); security headers and CSP are on by default.
 - `/healthz` liveness, `/readyz` readiness and `/api/metrics` Prometheus metrics.

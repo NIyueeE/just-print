@@ -52,6 +52,9 @@ export function usePolling(
       return
     }
     let disposed = false
+    // 重新启用（例如新任务开始、重新登录）时不要继承上一轮的退避；
+    // 否则新提交的任务会沿用旧的 30 秒等待。
+    failuresRef.current = 0
 
     const clearTimer = (): void => {
       if (timerRef.current !== null) {

@@ -1,4 +1,5 @@
 import type { ComponentChildren } from 'preact'
+import { useId } from 'preact/hooks'
 import './Tooltip.css'
 
 interface TooltipProps {
@@ -27,15 +28,17 @@ interface TooltipProps {
  *   </Tooltip>
  */
 export function Tooltip({ tip, describedId, className, children }: TooltipProps) {
+  const autoId = useId()
+  const descriptionId = describedId ?? autoId
   const classes = className === undefined ? 'tip' : `tip ${className}`
   return (
     <span class={classes} data-tip={tip}>
       {children}
-      {describedId !== undefined ? (
-        <span class="visually-hidden" id={describedId}>
-          {tip}
-        </span>
-      ) : null}
+      {/* 气泡文本主要由 CSS ::after 渲染，屏幕阅读器读不到；始终放一份视觉隐藏
+          的说明，并在传入 describedId 时由控件用 aria-describedby 关联。 */}
+      <span class="visually-hidden" id={descriptionId}>
+        {tip}
+      </span>
     </span>
   )
 }

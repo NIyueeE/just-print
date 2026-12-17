@@ -26,11 +26,17 @@ import {
   UploadIcon,
   XIcon,
 } from '../icons'
-import { createNotice, useAppDispatch, useAppState } from '../state'
+import { defaultCreateKey } from '../idempotency'
+import { createNotice, useAppDispatch, useAppState, type UploadItem } from '../state'
 import { Tooltip } from './Tooltip'
 import './Uploader.css'
 
 type FileCategory = 'pdf' | 'office' | 'image' | 'text' | 'other'
+
+/** 一次最多保留的文件数：列表过长既难管理，也会放大浏览器与服务器压力。 */
+export const MAX_UPLOAD_FILES = 50
+/** 同时进行的上传/转换数量：与后端转换槽默认值一致，避免在细管里排长队。 */
+export const UPLOAD_CONCURRENCY = 2
 
 const OFFICE_EXTS = new Set([
   'doc',
@@ -105,6 +111,15 @@ const CATEGORY_LABEL: Record<FileCategory, string> = {
   other: '文件',
 }
 
+const PHASE_LABEL: Record<UploadItem['phase'], string> = {
+  selected: '待上传',
+  queued: '排队中',
+  uploading: '上传中',
+  converting: '转换中',
+  ready: '已转换',
+  error: '失败',
+}
+
 function fileExtension(name: string): string {
   const index = name.lastIndexOf('.')
   return index >= 0 ? name.slice(index + 1).toLowerCase() : ''
@@ -117,6 +132,10 @@ function fileCategory(name: string): FileCategory {
   if (IMAGE_EXTS.has(ext)) return 'image'
   if (TEXT_EXTS.has(ext)) return 'text'
   return 'other'
+}
+
+function fileIdentity(file: File): string {
+  return `${file.name}\u0000${String(file.size)}\u0000${String(file.lastModified)}`
 }
 
 /** 客户端预校验：大小上限与扩展名都来自 `GET /api/formats`。 */
@@ -164,35 +183,65 @@ export function friendlyUploadError(error: unknown): string {
   return errorMessage(error)
 }
 
+interface UploadRun {
+  cancelled: boolean
+  controllers: Map<string, AbortController>
+}
+
+function isActivePhase(phase: UploadItem['phase']): boolean {
+  return phase === 'queued' || phase === 'uploading' || phase === 'converting'
+}
+
 export function Uploader() {
   const state = useAppState()
   const dispatch = useAppDispatch()
   const authGuard = useAuthGuard()
-  const { upload, formats, formatsError } = state
+  const { uploads, formats, formatsError } = state
   const [dragging, setDragging] = useState(false)
   const [previewOpen, setPreviewOpen] = useState(true)
   const inputRef = useRef<HTMLInputElement>(null)
-  const uploadControllerRef = useRef<AbortController | null>(null)
+  const uploadRunRef = useRef<UploadRun | null>(null)
   const previewControllerRef = useRef<AbortController | null>(null)
+  const itemsRef = useRef(uploads.items)
+  const previewRef = useRef(uploads.preview)
+  itemsRef.current = uploads.items
+  previewRef.current = uploads.preview
 
-  const busy = upload.phase === 'uploading' || upload.phase === 'converting'
+  const busy = uploads.items.some((item) => isActivePhase(item.phase))
   const accept = formats
     ? formats.extensions.map((extension) => `.${extension}`).join(',')
     : undefined
+  const preview = uploads.preview
+  const previewItem =
+    preview === null ? null : (uploads.items.find((item) => item.id === preview.itemId) ?? null)
+  const previewUrl = preview?.status === 'ready' ? preview.url : null
 
   // 预览 blob URL 的回收：URL 变化或组件卸载时释放旧地址。
   useEffect(() => {
-    const url = upload.previewUrl
     return () => {
-      if (url !== null) {
-        URL.revokeObjectURL(url)
+      if (previewUrl !== null) {
+        URL.revokeObjectURL(previewUrl)
       }
     }
-  }, [upload.previewUrl])
+  }, [previewUrl])
+
+  function cancelUploads(): void {
+    const run = uploadRunRef.current
+    if (run !== null) {
+      run.cancelled = true
+      for (const controller of run.controllers.values()) {
+        controller.abort()
+      }
+      run.controllers.clear()
+    }
+  }
 
   useEffect(() => {
     return () => {
-      uploadControllerRef.current?.abort()
+      if (uploadRunRef.current !== null) {
+        uploadRunRef.current.cancelled = true
+        uploadRunRef.current.controllers.forEach((controller) => controller.abort())
+      }
       previewControllerRef.current?.abort()
     }
   }, [])
@@ -203,20 +252,53 @@ export function Uploader() {
     }
   }
 
-  function selectFile(file: File | null): void {
-    if (file === null) {
-      dispatch({ type: 'upload/select', file: null })
+  function addFiles(files: File[]): void {
+    if (files.length === 0) {
       return
     }
-    const invalid = validateFile(file, formats)
-    if (invalid !== null) {
-      // 只提示错误，保留当前已选/已上传的文件：直接清空会连带丢弃已经转换好的
-      // 服务端文件与预览，用户还得重新上传一次。
-      dispatch({ type: 'upload/error', message: invalid })
-      return
+    const existing = new Set(itemsRef.current.map((item) => item.identity))
+    const additions: UploadItem[] = []
+    let duplicates = 0
+    let overflow = 0
+    for (const file of files) {
+      const identity = fileIdentity(file)
+      if (existing.has(identity)) {
+        duplicates += 1
+        continue
+      }
+      if (itemsRef.current.length + additions.length >= MAX_UPLOAD_FILES) {
+        overflow += 1
+        continue
+      }
+      existing.add(identity)
+      const invalid = validateFile(file, formats)
+      additions.push({
+        id: defaultCreateKey(),
+        identity,
+        file: invalid === null ? file : null,
+        name: file.name,
+        size: file.size,
+        phase: invalid === null ? 'selected' : 'error',
+        progress: 0,
+        result: null,
+        error: invalid,
+      })
     }
-    dispatch({ type: 'upload/select', file })
-    setPreviewOpen(true)
+    if (additions.length > 0) {
+      dispatch({ type: 'upload/add', items: additions })
+    }
+    if (overflow > 0) {
+      // 批量选择问题放在卡片顶部；单文件校验错误直接显示在对应行里。
+      const message = `一次最多处理 ${MAX_UPLOAD_FILES} 个文件，已忽略超出的 ${overflow} 个。`
+      dispatch({ type: 'upload/error-set', message })
+      dispatch({ type: 'notice/add', notice: createNotice('error', message) })
+    }
+    if (duplicates > 0) {
+      dispatch({
+        type: 'notice/add',
+        notice: createNotice('info', `已跳过 ${duplicates} 个重复选择的文件。`),
+      })
+    }
   }
 
   /** 重新拉取 /api/formats（首次加载失败后由用户手动触发）。 */
@@ -235,131 +317,266 @@ export function Uploader() {
     }
   }
 
-  async function loadPreview(fileId: string): Promise<void> {
+  async function loadPreview(itemId: string, fileId: string): Promise<void> {
     const epoch = currentSessionEpoch()
     previewControllerRef.current?.abort()
     const controller = new AbortController()
     previewControllerRef.current = controller
-    dispatch({ type: 'upload/preview-loading' })
+    dispatch({ type: 'upload/preview-loading', itemId, fileId })
     try {
       const blob = await fetchPreview(fileId, controller.signal)
       if (controller.signal.aborted || !isSessionEpochCurrent(epoch)) {
         return
       }
-      dispatch({ type: 'upload/preview-ready', url: URL.createObjectURL(blob) })
+      if (!itemsRef.current.some((item) => item.id === itemId)) {
+        return
+      }
+      dispatch({
+        type: 'upload/preview-ready',
+        itemId,
+        fileId,
+        url: URL.createObjectURL(blob),
+      })
     } catch (requestError) {
       if (controller.signal.aborted || isAbortError(requestError)) {
         return
       }
-      if (!isSessionEpochCurrent(epoch) || authGuard(requestError)) {
+      if (
+        !isSessionEpochCurrent(epoch) ||
+        authGuard(requestError) ||
+        !itemsRef.current.some((item) => item.id === itemId)
+      ) {
         return
       }
       const message =
         requestError instanceof ApiError && requestError.status === 404
           ? '预览已过期（服务可能已重启或文件超过保留时间），请重新上传。'
           : `预览加载失败：${errorMessage(requestError)}`
-      dispatch({ type: 'upload/preview-error', message })
+      dispatch({ type: 'upload/preview-error', itemId, fileId, message })
+    } finally {
+      if (previewControllerRef.current === controller) {
+        previewControllerRef.current = null
+      }
     }
   }
 
-  async function handleUpload(): Promise<void> {
-    const file = upload.file
-    if (file === null || busy) {
+  function openPreview(item: UploadItem): void {
+    if (item.result === null) {
       return
     }
-    // 重新上传意味着上一个预览已经过期，先中断它的请求。
-    previewControllerRef.current?.abort()
-    previewControllerRef.current = null
-    const controller = new AbortController()
+    setPreviewOpen(true)
+    const current = previewRef.current
+    if (current?.itemId === item.id && current.status !== 'error') {
+      return
+    }
+    void loadPreview(item.id, item.result.id)
+  }
+
+  async function handleUploadAll(): Promise<void> {
+    if (busy) {
+      return
+    }
     const epoch = currentSessionEpoch()
-    uploadControllerRef.current = controller
-    dispatch({ type: 'upload/start' })
-    try {
-      const result = await uploadFile(file, {
-        signal: controller.signal,
-        onProgress: (percent) => {
-          if (isSessionEpochCurrent(epoch) && !controller.signal.aborted) {
-            dispatch({ type: 'upload/progress', percent })
+    const pending = itemsRef.current.filter(
+      (item) =>
+        item.file !== null &&
+        item.result === null &&
+        (item.phase === 'selected' || item.phase === 'error'),
+    )
+    if (pending.length === 0) {
+      return
+    }
+    const run: UploadRun = { cancelled: false, controllers: new Map() }
+    uploadRunRef.current = run
+    let cursor = 0
+    let converted = 0
+    let failed = 0
+    const ready: { itemId: string; fileId: string }[] = []
+
+    const worker = async (): Promise<void> => {
+      for (;;) {
+        if (run.cancelled || !isSessionEpochCurrent(epoch)) {
+          return
+        }
+        const next = pending[cursor]
+        cursor += 1
+        if (next === undefined) {
+          return
+        }
+        if (!itemsRef.current.some((item) => item.id === next.id)) {
+          continue
+        }
+        const file = next.file
+        if (file === null) {
+          continue
+        }
+        const controller = new AbortController()
+        run.controllers.set(next.id, controller)
+        dispatch({ type: 'upload/start', id: next.id })
+        try {
+          const result = await uploadFile(file, {
+            signal: controller.signal,
+            onProgress: (percent) => {
+              if (isSessionEpochCurrent(epoch) && !controller.signal.aborted) {
+                dispatch({ type: 'upload/progress', id: next.id, percent })
+              }
+            },
+          })
+          if (!isSessionEpochCurrent(epoch)) {
+            return
           }
-        },
-      })
-      if (!isSessionEpochCurrent(epoch) || controller.signal.aborted) {
-        return
+          // 服务端已经转换成功就登记结果，即使取消发生在响应返回的同一刻；
+          // 否则条目会永远停在「上传中」，文件也只能等 TTL 清理。
+          dispatch({ type: 'upload/success', id: next.id, result })
+          ready.push({ itemId: next.id, fileId: result.id })
+          converted += 1
+        } catch (requestError) {
+          if (!isSessionEpochCurrent(epoch)) {
+            return
+          }
+          if (controller.signal.aborted || isAbortError(requestError)) {
+            dispatch({ type: 'upload/requeue', id: next.id })
+            continue
+          }
+          if (authGuard(requestError)) {
+            return
+          }
+          dispatch({
+            type: 'upload/error',
+            id: next.id,
+            message: friendlyUploadError(requestError),
+          })
+          failed += 1
+        } finally {
+          run.controllers.delete(next.id)
+        }
       }
-      dispatch({ type: 'upload/success', result })
+    }
+
+    await Promise.all(
+      Array.from({ length: Math.min(UPLOAD_CONCURRENCY, pending.length) }, () => worker()),
+    )
+    if (uploadRunRef.current === run) {
+      uploadRunRef.current = null
+    }
+    if (!isSessionEpochCurrent(epoch)) {
+      return
+    }
+    if (converted > 0 && failed === 0) {
       dispatch({
         type: 'notice/add',
-        notice: createNotice('success', `文件「${result.name}」已转换完成`),
+        notice: createNotice('success', `已将 ${converted} 个文件转换为 PDF`),
       })
-      void loadPreview(result.id)
-    } catch (requestError) {
-      if (!isSessionEpochCurrent(epoch)) {
-        return
-      }
-      if (controller.signal.aborted || isAbortError(requestError)) {
-        dispatch({ type: 'upload/select', file })
-        dispatch({ type: 'notice/add', notice: createNotice('info', '已取消上传') })
-        return
-      }
-      if (authGuard(requestError)) {
-        return
-      }
-      dispatch({ type: 'upload/error', message: friendlyUploadError(requestError) })
-    } finally {
-      if (uploadControllerRef.current === controller) {
-        uploadControllerRef.current = null
-      }
+    } else if (converted > 0) {
+      dispatch({
+        type: 'notice/add',
+        notice: createNotice('info', `已转换 ${converted} 个文件，${failed} 个失败`),
+      })
+    } else if (failed > 0) {
+      dispatch({
+        type: 'notice/add',
+        notice: createNotice('error', `有 ${failed} 个文件上传失败，请查看文件列表`),
+      })
+    }
+    if (previewRef.current === null && ready.length > 0) {
+      const first = ready[0]
+      setPreviewOpen(true)
+      void loadPreview(first.itemId, first.fileId)
     }
   }
 
   function cancelUpload(): void {
-    uploadControllerRef.current?.abort()
-    uploadControllerRef.current = null
+    cancelUploads()
   }
 
-  /** 移除已选/已上传文件；已上传的会顺带请求 DELETE /api/files/{id}。 */
-  async function handleRemove(): Promise<void> {
-    const result = upload.result
-    // 先中断预览请求：否则它可能在移除之后才返回，写入已经无人使用的 blob URL
-    // （再也不会被回收），并且预览仍持有文件引用导致 DELETE 返回 409。
-    previewControllerRef.current?.abort()
-    previewControllerRef.current = null
-    dispatch({ type: 'upload/reset' })
+  /** 移除一个文件；已上传的会顺带请求 DELETE /api/files/{id}。 */
+  async function handleRemove(id: string): Promise<void> {
+    const item = itemsRef.current.find((candidate) => candidate.id === id)
+    if (item === undefined) {
+      return
+    }
+    const run = uploadRunRef.current
+    const active = run?.controllers.get(id)
+    if (active !== undefined) {
+      active.abort()
+      run?.controllers.delete(id)
+    }
+    if (previewRef.current?.itemId === id) {
+      previewControllerRef.current?.abort()
+      previewControllerRef.current = null
+    }
+    // 先更新 UI，预览与列表状态不等待服务端删除结果。
+    dispatch({ type: 'upload/remove', id })
+    const result = item.result
     if (result === null) {
       return
     }
     const epoch = currentSessionEpoch()
-    try {
-      await deleteFile(result.id)
-    } catch (error) {
-      if (!isSessionEpochCurrent(epoch) || isAbortError(error)) {
+    // 刚中断的预览请求可能还持有后端 FileGuard 几毫秒，DELETE 会短暂返回 409。
+    // 这时重试几次比立刻提示「正在被打印或预览、未删除」准确得多。
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        await deleteFile(result.id)
         return
-      }
-      if (authGuard(error)) {
+      } catch (error) {
+        if (!isSessionEpochCurrent(epoch) || isAbortError(error)) {
+          return
+        }
+        if (authGuard(error)) {
+          return
+        }
+        if (error instanceof ApiError && error.code === 'conflict' && attempt < 2) {
+          await new Promise<void>((resolve) => {
+            window.setTimeout(resolve, 250 * (attempt + 1))
+          })
+          if (!isSessionEpochCurrent(epoch)) {
+            return
+          }
+          continue
+        }
+        if (error instanceof ApiError && error.code === 'conflict') {
+          dispatch({
+            type: 'notice/add',
+            notice: createNotice('info', '文件正在被打印或预览，暂未从服务器删除。'),
+          })
+          return
+        }
+        if (!(error instanceof ApiError && error.status === 404)) {
+          dispatch({
+            type: 'notice/add',
+            notice: createNotice('error', `删除服务器文件失败：${errorMessage(error)}`),
+          })
+        }
         return
-      }
-      if (error instanceof ApiError && error.code === 'conflict') {
-        dispatch({
-          type: 'notice/add',
-          notice: createNotice('info', '文件正在被打印或预览，暂未从服务器删除。'),
-        })
-        return
-      }
-      if (!(error instanceof ApiError && error.status === 404)) {
-        dispatch({
-          type: 'notice/add',
-          notice: createNotice('error', `删除服务器文件失败：${errorMessage(error)}`),
-        })
       }
     }
   }
 
-  const category = upload.file !== null ? fileCategory(upload.file.name) : null
   const maxSizeLabel =
     formats !== null && formats.max_upload_bytes > 0
       ? formatBytes(formats.max_upload_bytes)
       : '由服务器限制'
   const formatCount = formats?.extensions.length ?? null
+  const pendingCount = uploads.items.filter(
+    (item) =>
+      item.file !== null &&
+      item.result === null &&
+      (item.phase === 'selected' || item.phase === 'error'),
+  ).length
+  const allReady = uploads.items.length > 0 && uploads.items.every((item) => item.result !== null)
+  const converting = uploads.items.some((item) => item.phase === 'converting')
+  const activeCount = uploads.items.filter((item) => isActivePhase(item.phase)).length
+  const dropPhase = busy
+    ? converting
+      ? 'converting'
+      : 'uploading'
+    : uploads.items.length === 0
+      ? 'empty'
+      : uploads.items.every((item) => item.phase === 'error')
+        ? 'error'
+        : uploads.items.some((item) => item.result !== null)
+          ? 'ready'
+          : 'selected'
 
   return (
     <section class="card uploader" aria-labelledby="uploader-title">
@@ -406,7 +623,7 @@ export function Uploader() {
 
       <div
         class="uploader__dropzone"
-        data-phase={upload.phase}
+        data-phase={dropPhase}
         data-dragging={dragging ? 'true' : 'false'}
         onDragEnter={(event) => {
           event.preventDefault()
@@ -427,9 +644,9 @@ export function Uploader() {
           event.preventDefault()
           setDragging(false)
           if (busy) return
-          const dropped = event.dataTransfer?.files?.[0]
-          if (dropped !== undefined) {
-            selectFile(dropped)
+          const dropped = event.dataTransfer?.files
+          if (dropped !== undefined && dropped.length > 0) {
+            addFiles(Array.from(dropped))
           }
         }}
       >
@@ -438,14 +655,16 @@ export function Uploader() {
           id="uploader-file-input"
           class="visually-hidden"
           type="file"
+          multiple
           accept={accept}
           disabled={busy}
-          aria-label="选择要打印的文件"
+          tabIndex={-1}
+          aria-hidden="true"
           aria-describedby="uploader-hint"
           onChange={(event) => {
             const target = event.currentTarget
-            const selected = target.files?.[0] ?? null
-            selectFile(selected)
+            const selected = target.files ? Array.from(target.files) : []
+            addFiles(selected)
             target.value = ''
           }}
         />
@@ -466,23 +685,23 @@ export function Uploader() {
           }}
         >
           <span class="uploader__icon" aria-hidden="true">
-            {upload.file !== null ? <FileTextIcon size={26} /> : <UploadIcon size={26} />}
+            {uploads.items.length > 0 ? <FileTextIcon size={26} /> : <UploadIcon size={26} />}
           </span>
-          {upload.file !== null ? (
+          {uploads.items.length > 0 ? (
             <span class="uploader__file">
               <span class="uploader__file-row">
-                {category !== null ? (
-                  <span class={`file-chip file-chip--${category}`}>{CATEGORY_LABEL[category]}</span>
-                ) : null}
-                <strong class="uploader__file-name">{upload.file.name}</strong>
+                <strong class="uploader__file-name">已选择 {uploads.items.length} 个文件</strong>
               </span>
-              <span class="muted">{formatBytes(upload.file.size)} · 点击或拖拽可更换</span>
+              <span class="muted">
+                点击或拖拽可继续添加 · 已转换{' '}
+                {uploads.items.filter((item) => item.result !== null).length} 个
+              </span>
             </span>
           ) : (
             <span class="uploader__prompt">
               <strong>点击选择文件，或将文件拖到这里</strong>
               <span class="muted">
-                最大 {maxSizeLabel}
+                可一次选择多个文件 · 最大 {maxSizeLabel}
                 {formatCount !== null ? ` · ${formatCount} 种格式` : ''}
               </span>
             </span>
@@ -492,21 +711,93 @@ export function Uploader() {
         {/* 键盘操作说明只保留在可访问性树里：aria-describedby 指向它，
             视觉上由图标与按钮文案承担，避免版面噪音。 */}
         <p class="uploader__hint visually-hidden" id="uploader-hint">
-          支持键盘操作：按 Tab 聚焦本区域，按 Enter 或空格打开文件选择器。
+          支持键盘操作：按 Tab 聚焦本区域，按 Enter 或空格打开文件选择器，可一次选择多个文件。
         </p>
+
+        {uploads.error !== null ? (
+          <p class="uploader__error" role="alert">
+            <AlertIcon size={15} />
+            <span>{uploads.error}</span>
+            <button
+              type="button"
+              class="uploader__dismiss"
+              aria-label="关闭错误提示"
+              onClick={() => dispatch({ type: 'upload/error-clear' })}
+            >
+              <XIcon size={14} />
+            </button>
+          </p>
+        ) : null}
+
+        {uploads.items.length > 0 ? (
+          <ul class="uploader__files" aria-label="已选择的文件">
+            {uploads.items.map((item) => {
+              const active = isActivePhase(item.phase)
+              const category = fileCategory(item.name)
+              return (
+                <li key={item.id} class="uploader__file-item">
+                  <div class="uploader__file-item-head">
+                    <span class={`file-chip file-chip--${category}`}>
+                      {CATEGORY_LABEL[category]}
+                    </span>
+                    <span class="uploader__file-item-name" title={item.name}>
+                      {item.name}
+                    </span>
+                    <span class="muted uploader__file-item-size">{formatBytes(item.size)}</span>
+                    <span class={`uploader__status uploader__status--${item.phase}`} role="status">
+                      {PHASE_LABEL[item.phase]}
+                      {item.phase === 'uploading' ? ` ${item.progress}%` : ''}
+                    </span>
+                    {item.result !== null ? (
+                      <button
+                        type="button"
+                        class="ghost ghost--sm ghost--icon tip"
+                        data-tip={`预览 ${item.name}`}
+                        aria-label={`预览 ${item.name}`}
+                        disabled={busy}
+                        onClick={() => openPreview(item)}
+                      >
+                        <EyeIcon size={14} />
+                      </button>
+                    ) : null}
+                    {!active ? (
+                      <button
+                        type="button"
+                        class="ghost ghost--sm ghost--icon tip"
+                        data-tip={`移除 ${item.name}`}
+                        aria-label={`移除 ${item.name}`}
+                        onClick={() => void handleRemove(item.id)}
+                      >
+                        <XIcon size={14} />
+                      </button>
+                    ) : null}
+                  </div>
+                  {item.phase === 'uploading' || item.phase === 'converting' ? (
+                    <progress
+                      class="uploader__item-progress"
+                      max={100}
+                      value={item.phase === 'converting' ? 100 : item.progress}
+                      aria-label={`${item.name} 上传进度`}
+                    />
+                  ) : null}
+                  {item.error !== null ? (
+                    <p class="uploader__file-error" role="alert">
+                      <AlertIcon size={14} />
+                      <span>{item.error}</span>
+                    </p>
+                  ) : null}
+                </li>
+              )
+            })}
+          </ul>
+        ) : null}
 
         {busy ? (
           <div class="uploader__progress" aria-busy="true">
             <div class="uploader__progress-head">
-              <span>{upload.phase === 'converting' ? '转换中…' : '上传中…'}</span>
-              <span class="uploader__progress-value">{upload.progress}%</span>
+              <span>{converting ? '转换中…' : '正在上传…'}</span>
+              <span class="uploader__progress-value">{activeCount} 个进行中</span>
             </div>
-            <progress
-              class="uploader__progress-bar"
-              max={100}
-              value={upload.progress}
-              aria-label="上传进度"
-            />
             <button
               type="button"
               class="ghost ghost--sm ghost--icon tip"
@@ -523,15 +814,15 @@ export function Uploader() {
           <button
             type="button"
             class="primary"
-            disabled={upload.file === null || busy || upload.result !== null}
-            onClick={() => void handleUpload()}
+            disabled={pendingCount === 0 || busy}
+            onClick={() => void handleUploadAll()}
           >
             {busy ? (
               <>
                 <SpinnerIcon size={16} />
-                {upload.phase === 'converting' ? '转换中…' : '上传中…'}
+                {converting ? '转换中…' : '上传中…'}
               </>
-            ) : upload.result !== null ? (
+            ) : allReady ? (
               <>
                 <CheckIcon size={16} />
                 已转换
@@ -539,47 +830,21 @@ export function Uploader() {
             ) : (
               <>
                 <UploadIcon size={16} />
-                上传并转换
+                上传并转换{pendingCount > 1 ? `（${pendingCount}）` : ''}
               </>
             )}
           </button>
-          {upload.file !== null && !busy ? (
-            <button
-              type="button"
-              class="ghost ghost--icon tip"
-              data-tip="移除文件"
-              aria-label="移除文件"
-              onClick={() => void handleRemove()}
-            >
-              <XIcon size={14} />
-            </button>
-          ) : null}
         </div>
       </div>
 
-      {upload.error !== null ? (
-        <p class="uploader__error" role="alert">
-          <AlertIcon size={15} />
-          <span>{upload.error}</span>
-          <button
-            type="button"
-            class="uploader__dismiss"
-            aria-label="关闭错误提示"
-            onClick={() => dispatch({ type: 'upload/error-dismiss' })}
-          >
-            <XIcon size={14} />
-          </button>
-        </p>
-      ) : null}
-
-      {upload.result !== null ? (
+      {preview !== null && previewItem !== null ? (
         <div class="uploader__preview">
           <div class="uploader__preview-head">
             <EyeIcon size={16} />
-            <h3 class="uploader__preview-name" title={upload.result.name}>
-              {upload.result.name}
+            <h3 class="uploader__preview-name" title={previewItem.name}>
+              {previewItem.name}
             </h3>
-            <span class="muted">{formatBytes(upload.result.size)}</span>
+            <span class="muted">{formatBytes(previewItem.size)}</span>
             <button
               type="button"
               class="ghost ghost--sm tip uploader__preview-toggle"
@@ -593,16 +858,16 @@ export function Uploader() {
             </button>
           </div>
           {previewOpen ? (
-            upload.previewStatus === 'ready' && upload.previewUrl !== null ? (
+            preview.status === 'ready' && preview.url !== null ? (
               <iframe
                 id="uploader-preview-frame"
                 class="uploader__preview-frame"
-                title={`转换后的 PDF 预览：${upload.result.name}`}
-                src={upload.previewUrl}
+                title={`转换后的 PDF 预览：${previewItem.name}`}
+                src={preview.url}
               />
-            ) : upload.previewStatus === 'error' ? (
+            ) : preview.status === 'error' ? (
               <p class="uploader__preview-note" role="status">
-                {upload.previewError}
+                {preview.error}
               </p>
             ) : (
               <p class="uploader__preview-note" role="status">

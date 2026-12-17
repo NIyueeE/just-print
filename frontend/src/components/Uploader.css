@@ -374,3 +374,127 @@
     margin: calc(-1 * var(--space-1)) calc(-1 * var(--space-1)) 0 0;
   }
 }
+
+/* 多文件队列：每一行一个文件，错误/进度就地展示。列表自身滚动，不把整张卡片无限拉长。 */
+.uploader__files {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  width: 100%;
+  max-height: 320px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+  text-align: left;
+}
+
+.uploader__file-item {
+  padding: var(--space-2) var(--space-3);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+}
+
+.uploader__file-item-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: center;
+  min-width: 0;
+}
+
+.uploader__file-item-name {
+  flex: 1 1 8rem;
+  min-width: 0;
+  color: var(--color-text);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  overflow-wrap: anywhere;
+}
+
+.uploader__file-item-size {
+  flex: none;
+  font-size: var(--text-xs);
+}
+
+.uploader__status {
+  flex: none;
+  padding: 1px var(--space-2);
+  border: 1px solid;
+  border-radius: var(--radius-full);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.uploader__status--selected,
+.uploader__status--queued {
+  background: var(--color-neutral-soft);
+  border-color: var(--color-border);
+  color: var(--color-muted);
+}
+
+.uploader__status--uploading,
+.uploader__status--converting {
+  background: var(--color-info-soft);
+  border-color: var(--color-info-border);
+  color: var(--color-info-text);
+}
+
+.uploader__status--ready {
+  background: var(--color-success-soft);
+  border-color: var(--color-success-border);
+  color: var(--color-success-text);
+}
+
+.uploader__status--error {
+  background: var(--color-danger-soft);
+  border-color: var(--color-danger-border);
+  color: var(--color-danger-text);
+}
+
+.uploader__item-progress {
+  width: 100%;
+  height: 4px;
+  margin-top: var(--space-2);
+  overflow: hidden;
+  appearance: none;
+  background: var(--color-surface-2);
+  border: none;
+  border-radius: var(--radius-full);
+}
+
+.uploader__item-progress::-webkit-progress-bar {
+  background: var(--color-surface-2);
+  border-radius: var(--radius-full);
+}
+
+.uploader__item-progress::-webkit-progress-value {
+  background: var(--color-interactive);
+  border-radius: var(--radius-full);
+}
+
+.uploader__item-progress::-moz-progress-bar {
+  background: var(--color-interactive);
+  border-radius: var(--radius-full);
+}
+
+.uploader__file-error {
+  display: flex;
+  gap: var(--space-1);
+  align-items: flex-start;
+  margin: var(--space-2) 0 0;
+  color: var(--color-danger-text);
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+}
+
+.uploader__file-error svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+.uploader__file-error span {
+  flex: 1;
+  min-width: 0;
+}

@@ -17,6 +17,7 @@ mod state;
 mod store;
 mod tickets;
 
+use std::future::IntoFuture;
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -75,15 +76,61 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         cups_server = %config.cups_server,
         "just-print 已启动"
     );
-    let serve_result = axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await;
+    // 收到停止信号后给在途连接一个上限：慢速上传或长期保持的连接不能让进程
+    // 无限等待，否则编排系统会直接 SIGKILL，连下面的打印收尾都来不及执行。
+    let (signal_tx, signal_rx) = tokio::sync::watch::channel(false);
+    let mut graceful_rx = signal_rx.clone();
+    let graceful = async move {
+        let _ = graceful_rx.wait_for(|stopping| *stopping).await;
+    };
+    let mut deadline_rx = signal_rx;
+    let mut server = std::pin::pin!(
+        axum::serve(listener, app)
+            .with_graceful_shutdown(graceful)
+            .into_future()
+    );
+    let signal_task = tokio::spawn(async move {
+        shutdown_signal().await;
+        let _ = signal_tx.send(true);
+    });
+    let mut shutdown_deadline: Option<tokio::time::Instant> = None;
+    let serve_result = tokio::select! {
+        result = &mut server => result,
+        () = async {
+            let _ = deadline_rx.wait_for(|stopping| *stopping).await;
+        } => {
+            let started = tokio::time::Instant::now();
+            let total = state.config.shutdown_timeout;
+            shutdown_deadline = Some(started + total);
+            // 总预算对半分：给慢连接一个上限，同时保证仍能把时间留给打印收尾。
+            let http_budget = total / 2;
+            if let Ok(result) = tokio::time::timeout(http_budget, &mut server).await {
+                result
+            } else {
+                tracing::warn!(
+                    timeout_secs = http_budget.as_secs(),
+                    "等待 HTTP 连接关闭超时，强制关闭剩余连接"
+                );
+                Ok(())
+            }
+        }
+    };
+    signal_task.abort();
 
     // HTTP 请求已停止；等待客户端断开后仍在提交的打印任务完成对账，避免
-    // 容器滚动更新时留下结果未知的物理打印。
+    // 容器滚动更新时留下结果未知的物理打印。总停机预算与 HTTP 阶段共享。
     state.print_tasks.close();
-    if let Err(_elapsed) =
-        tokio::time::timeout(state.config.shutdown_timeout, state.print_tasks.wait()).await
+    let drain_budget = shutdown_deadline.map_or(state.config.shutdown_timeout, |deadline| {
+        deadline.saturating_duration_since(tokio::time::Instant::now())
+    });
+    if drain_budget.is_zero() {
+        tracing::warn!(
+            timeout_secs = state.config.shutdown_timeout.as_secs(),
+            "停机预算已用完，跳过打印收尾等待"
+        );
+    } else if tokio::time::timeout(drain_budget, state.print_tasks.wait())
+        .await
+        .is_err()
     {
         tracing::warn!(
             timeout_secs = state.config.shutdown_timeout.as_secs(),

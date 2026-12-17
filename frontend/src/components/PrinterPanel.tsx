@@ -111,8 +111,12 @@ export function PrinterPanel() {
   const state = useAppState()
   const dispatch = useAppDispatch()
   const authGuard = useAuthGuard()
-  const { printers, selectedPrinterId, options, upload } = state
+  const { printers, selectedPrinterId, options, uploads } = state
   const abortRef = useRef<AbortController | null>(null)
+  // 请求代次：强制刷新（?refresh=true）与周期轮询可能同时在途，旧响应不能
+  // 覆盖新结果，否则刚刷到的新打印机/选项会被 10 秒缓存里的旧快照盖掉。
+  const requestSeqRef = useRef(0)
+  const manualRefreshingRef = useRef(false)
 
   // 组件卸载（例如退出登录）时中断手动刷新，避免响应落到已经重置的会话状态里。
   useEffect(() => {
@@ -123,9 +127,14 @@ export function PrinterPanel() {
   }, [])
 
   const load = useCallback(
-    async (signal: AbortSignal, bypassCache: boolean, epoch: number): Promise<void> => {
+    async (
+      signal: AbortSignal,
+      bypassCache: boolean,
+      epoch: number,
+      seq: number,
+    ): Promise<void> => {
       const items = await listPrinters({ refresh: bypassCache, signal })
-      if (isSessionEpochCurrent(epoch) && !signal.aborted) {
+      if (isSessionEpochCurrent(epoch) && !signal.aborted && seq === requestSeqRef.current) {
         dispatch({ type: 'printers/loaded', printers: items })
       }
     },
@@ -134,12 +143,16 @@ export function PrinterPanel() {
 
   usePolling(
     async (signal) => {
+      if (manualRefreshingRef.current) {
+        return
+      }
       const epoch = currentSessionEpoch()
+      const seq = (requestSeqRef.current += 1)
       dispatch({ type: 'printers/loading' })
       try {
-        await load(signal, false, epoch)
+        await load(signal, false, epoch, seq)
       } catch (error) {
-        if (isAbortError(error) || !isSessionEpochCurrent(epoch)) {
+        if (isAbortError(error) || !isSessionEpochCurrent(epoch) || seq !== requestSeqRef.current) {
           return
         }
         if (authGuard(error)) {
@@ -162,12 +175,19 @@ export function PrinterPanel() {
     abortRef.current?.abort()
     const controller = new AbortController()
     const epoch = currentSessionEpoch()
+    const seq = (requestSeqRef.current += 1)
     abortRef.current = controller
+    manualRefreshingRef.current = true
     dispatch({ type: 'printers/refreshing', value: true })
     try {
-      await load(controller.signal, true, epoch)
+      await load(controller.signal, true, epoch, seq)
     } catch (error) {
-      if (isAbortError(error) || controller.signal.aborted || !isSessionEpochCurrent(epoch)) {
+      if (
+        isAbortError(error) ||
+        controller.signal.aborted ||
+        !isSessionEpochCurrent(epoch) ||
+        seq !== requestSeqRef.current
+      ) {
         return
       }
       if (authGuard(error)) {
@@ -181,7 +201,8 @@ export function PrinterPanel() {
       // 只有当前请求才允许清掉 spinner：被后发请求取代的旧请求结束时不能提前收起。
       if (abortRef.current === controller) {
         abortRef.current = null
-        if (isSessionEpochCurrent(epoch)) {
+        manualRefreshingRef.current = false
+        if (isSessionEpochCurrent(epoch) && seq === requestSeqRef.current) {
           dispatch({ type: 'printers/refreshing', value: false })
         }
       }
@@ -189,23 +210,34 @@ export function PrinterPanel() {
   }
 
   const selected = printers.items.find((printer) => printer.id === selectedPrinterId) ?? null
+  const readyItems = uploads.items.flatMap((item) =>
+    item.result === null ? [] : [{ item, result: item.result }],
+  )
+  const uploading = uploads.items.some(
+    (item) => item.phase === 'uploading' || item.phase === 'converting' || item.phase === 'queued',
+  )
+  const notReady = uploads.items.filter((item) => item.result === null).length
   const canPrint =
-    upload.result !== null &&
+    readyItems.length > 0 &&
     selected !== null &&
     selected.accepting_jobs &&
+    !uploading &&
     !state.print.submitting
 
   function openConfirmation(): void {
-    if (upload.result === null || selected === null) {
+    if (readyItems.length === 0 || selected === null || uploading) {
       return
     }
     const chosen = payloadOptions(selected, options)
     dispatch({
       type: 'print/confirm',
       pending: {
-        payload: { file_id: upload.result.id, printer_id: selected.id, options: chosen },
+        // 每个文件一个 CUPS 任务，共享打印机与选项；顺序与列表一致。
+        items: readyItems.map(({ result }) => ({
+          payload: { file_id: result.id, printer_id: selected.id, options: chosen },
+          fileName: result.name,
+        })),
         printerName: selected.name,
-        fileName: upload.result.name,
         summary: summarizeOptions(selected, chosen).map((row) => ({
           key: row.key,
           label: row.label,
@@ -336,8 +368,8 @@ export function PrinterPanel() {
               <button
                 type="button"
                 class="ghost ghost--sm tip printer-panel__reset"
-                data-tip="恢复推荐设置（A4 · 双面长边 · 最高分辨率）"
-                aria-label="恢复推荐设置（A4 · 双面长边 · 最高分辨率）"
+                data-tip="恢复推荐设置（A4 · 双面长边 · 打印机默认分辨率）"
+                aria-label="恢复推荐设置（A4 · 双面长边 · 打印机默认分辨率）"
                 onClick={() => dispatch({ type: 'options/reset' })}
               >
                 <RefreshIcon size={14} />
@@ -345,12 +377,21 @@ export function PrinterPanel() {
               </button>
             ) : null}
 
-            {upload.result === null ? (
+            {readyItems.length === 0 ? (
               <div class="inline-hint">
                 <InfoIcon size={15} />
-                <span>请先上传文档</span>
+                <span>{uploading ? '文档上传/转换中，完成后即可打印' : '请先上传文档'}</span>
               </div>
-            ) : null}
+            ) : (
+              <div class="inline-hint">
+                <InfoIcon size={15} />
+                <span>
+                  已就绪 {readyItems.length} 个文档
+                  {notReady > 0 ? `，另有 ${notReady} 个尚未上传或转换` : ''}
+                  {readyItems.length > 1 ? '，将按列表顺序提交多个任务' : ''}
+                </span>
+              </div>
+            )}
 
             {selected !== null && !selected.accepting_jobs ? (
               <div class="inline-error" role="alert">
@@ -366,7 +407,7 @@ export function PrinterPanel() {
               onClick={openConfirmation}
             >
               <SendIcon size={16} />
-              提交打印
+              {readyItems.length > 1 ? `提交打印（${readyItems.length}）` : '提交打印'}
             </button>
           </>
         ) : null}

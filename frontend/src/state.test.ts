@@ -58,7 +58,21 @@ function pending(payload: {
   printer_id: string
   options: Record<string, string>
 }) {
-  return { payload, printerName: 'CUPS-PDF', fileName: 'a.pdf', summary: [] }
+  return { items: [{ payload, fileName: 'a.pdf' }], printerName: 'CUPS-PDF', summary: [] }
+}
+
+function uploadItem(id: string, name = 'a.pdf') {
+  return {
+    id,
+    identity: `${name}\u0000${id}`,
+    file: new File(['x'], name, { type: 'application/pdf' }),
+    name,
+    size: 1,
+    phase: 'selected' as const,
+    progress: 0,
+    result: null,
+    error: null,
+  }
 }
 
 describe('认证与通知', () => {
@@ -66,7 +80,7 @@ describe('认证与通知', () => {
     const state = reduce({ type: 'auth/invalid', message: '登录状态已失效' })
     expect(state.token).toBe('')
     expect(state.authMessage).toBe('登录状态已失效')
-    expect(state.upload.result).toBeNull()
+    expect(state.uploads.items).toEqual([])
     expect(state.jobs.views).toEqual([])
   })
 
@@ -80,74 +94,113 @@ describe('认证与通知', () => {
     )
     expect(state.notices.map((notice) => notice.id)).toEqual([second.id])
   })
+
+  it('deduplicates identical notices from repeated polling failures', () => {
+    const state = reduce(
+      { type: 'notice/add', notice: createNotice('error', '提交失败') },
+      { type: 'notice/add', notice: createNotice('error', '提交失败') },
+    )
+    expect(state.notices).toHaveLength(1)
+  })
 })
 
 describe('上传状态机', () => {
-  it('goes empty → selected → uploading → converting → ready', () => {
+  it('tracks each file through selected → uploading → converting → ready', () => {
     const file = new File(['x'], 'a.pdf', { type: 'application/pdf' })
-    let state = reduce({ type: 'upload/select', file })
-    expect(state.upload.phase).toBe('selected')
+    let state = reduce({
+      type: 'upload/add',
+      items: [{ ...uploadItem('u1'), file }],
+    })
+    expect(state.uploads.items[0].phase).toBe('selected')
 
-    state = appReducer(state, { type: 'upload/start' })
-    expect(state.upload.phase).toBe('uploading')
+    state = appReducer(state, { type: 'upload/start', id: 'u1' })
+    expect(state.uploads.items[0].phase).toBe('uploading')
 
-    state = appReducer(state, { type: 'upload/progress', percent: 40 })
-    expect(state.upload.phase).toBe('uploading')
+    state = appReducer(state, { type: 'upload/progress', id: 'u1', percent: 40 })
+    expect(state.uploads.items[0].phase).toBe('uploading')
 
-    state = appReducer(state, { type: 'upload/progress', percent: 100 })
-    expect(state.upload.phase).toBe('converting')
+    state = appReducer(state, { type: 'upload/progress', id: 'u1', percent: 100 })
+    expect(state.uploads.items[0].phase).toBe('converting')
 
     state = appReducer(state, {
       type: 'upload/success',
+      id: 'u1',
       result: { id: 'file-1', name: 'a.pdf', size: 1 },
     })
-    expect(state.upload.phase).toBe('ready')
-    expect(state.upload.previewStatus).toBe('loading')
+    expect(state.uploads.items[0].phase).toBe('ready')
+    expect(state.uploads.items[0].result?.id).toBe('file-1')
 
-    state = appReducer(state, { type: 'upload/preview-ready', url: 'blob:preview' })
-    expect(state.upload.previewStatus).toBe('ready')
-    expect(state.upload.previewUrl).toBe('blob:preview')
+    state = appReducer(state, {
+      type: 'upload/preview-loading',
+      itemId: 'u1',
+      fileId: 'file-1',
+    })
+    expect(state.uploads.preview?.status).toBe('loading')
+
+    state = appReducer(state, {
+      type: 'upload/preview-ready',
+      itemId: 'u1',
+      fileId: 'file-1',
+      url: 'blob:preview',
+    })
+    expect(state.uploads.preview?.status).toBe('ready')
+    expect(state.uploads.preview?.url).toBe('blob:preview')
   })
 
-  it('keeps the upload when a preview fails (no false “service restarted”)', () => {
+  it('keeps converted files when another file fails or a preview fails', () => {
     let state = reduce(
-      { type: 'upload/select', file: new File(['x'], 'a.pdf') },
-      { type: 'upload/success', result: { id: 'file-1', name: 'a.pdf', size: 1 } },
-      { type: 'upload/preview-error', message: '预览已过期' },
+      { type: 'upload/add', items: [uploadItem('u1'), uploadItem('u2', 'b.pdf')] },
+      {
+        type: 'upload/success',
+        id: 'u1',
+        result: { id: 'file-1', name: 'a.pdf', size: 1 },
+      },
+      {
+        type: 'upload/preview-error',
+        itemId: 'u1',
+        fileId: 'file-1',
+        message: '预览已过期',
+      },
+      { type: 'upload/error', id: 'u2', message: '上传超时，请重试。' },
     )
-    expect(state.upload.previewStatus).toBe('error')
-    expect(state.upload.result).not.toBeNull()
+    expect(state.uploads.preview?.status).toBe('error')
+    expect(state.uploads.items[0].result).not.toBeNull()
+    expect(state.uploads.items[1].phase).toBe('error')
+    // 重试该文件不会清掉另一个已经转换好的文件。
+    state = appReducer(state, { type: 'upload/requeue', id: 'u2' })
+    expect(state.uploads.items[1].phase).toBe('selected')
+    expect(state.uploads.items[0].result).not.toBeNull()
+  })
+
+  it('removing a file drops its preview but leaves the other files intact', () => {
+    let state = reduce(
+      {
+        type: 'upload/add',
+        items: [uploadItem('u1'), uploadItem('u2', 'b.pdf')],
+      },
+      { type: 'upload/success', id: 'u2', result: { id: 'file-2', name: 'b.pdf', size: 1 } },
+      { type: 'upload/preview-loading', itemId: 'u2', fileId: 'file-2' },
+      { type: 'upload/remove', id: 'u2' },
+    )
+    expect(state.uploads.items).toHaveLength(1)
+    expect(state.uploads.items[0].id).toBe('u1')
+    expect(state.uploads.preview).toBeNull()
     state = appReducer(state, { type: 'upload/reset' })
-    expect(state.upload.phase).toBe('empty')
+    expect(state.uploads.items).toEqual([])
   })
 
-  // 回归：关闭错误提示曾用 upload/select 实现，会把已经转换好的 PDF、预览
-  // 与服务端文件引用一并清空（emptyUpload()），用户不得不重新上传一次。
-  it('dismissing an error keeps an already converted document', () => {
+  it('keeps converted files when another file is uploaded and reports bulk errors separately', () => {
     let state = reduce(
-      { type: 'upload/select', file: new File(['x'], 'a.pdf') },
-      { type: 'upload/success', result: { id: 'file-1', name: 'a.pdf', size: 1 } },
-      { type: 'upload/preview-ready', url: 'blob:preview' },
+      { type: 'upload/add', items: [uploadItem('u1')] },
+      { type: 'upload/success', id: 'u1', result: { id: 'file-1', name: 'a.pdf', size: 1 } },
+      { type: 'upload/add', items: [uploadItem('u2', 'b.pdf')] },
+      { type: 'upload/error-set', message: '一次最多处理 50 个文件' },
     )
-    // 第二次上传失败（例如超时）在已有成功结果上报错。
-    state = appReducer(state, { type: 'upload/error', message: '上传超时，请重试。' })
-    expect(state.upload.error).toBe('上传超时，请重试。')
-
-    state = appReducer(state, { type: 'upload/error-dismiss' })
-    expect(state.upload.error).toBeNull()
-    expect(state.upload.phase).toBe('ready')
-    expect(state.upload.result).toEqual({ id: 'file-1', name: 'a.pdf', size: 1 })
-    expect(state.upload.previewUrl).toBe('blob:preview')
-    expect(state.upload.file).not.toBeNull()
-  })
-
-  it('dismissing an error without a result returns to the selection step', () => {
-    let state = reduce({ type: 'upload/select', file: new File(['x'], 'a.pdf') })
-    state = appReducer(state, { type: 'upload/error', message: '不支持 .log 格式' })
-    state = appReducer(state, { type: 'upload/error-dismiss' })
-    expect(state.upload.error).toBeNull()
-    expect(state.upload.phase).toBe('selected')
-    expect(state.upload.result).toBeNull()
+    expect(state.uploads.items).toHaveLength(2)
+    expect(state.uploads.items[0].result).not.toBeNull()
+    expect(state.uploads.error).toBe('一次最多处理 50 个文件')
+    state = appReducer(state, { type: 'upload/error-clear' })
+    expect(state.uploads.error).toBeNull()
   })
 })
 
@@ -227,10 +280,10 @@ describe('步骤与打印尝试', () => {
   it('derives the three flow steps', () => {
     expect(deriveSteps(createInitialState('t'))).toEqual(['active', 'todo', 'todo'])
 
-    const uploaded = reduce({
-      type: 'upload/success',
-      result: { id: 'f', name: 'a.pdf', size: 1 },
-    })
+    const uploaded = reduce(
+      { type: 'upload/add', items: [uploadItem('u1')] },
+      { type: 'upload/success', id: 'u1', result: { id: 'f', name: 'a.pdf', size: 1 } },
+    )
     expect(deriveSteps(uploaded)).toEqual(['done', 'active', 'todo'])
 
     const printing = appReducer(uploaded, {
@@ -245,10 +298,10 @@ describe('步骤与打印尝试', () => {
 
   it('settles the idempotency key after a successful submit', () => {
     const payload = { file_id: 'f', printer_id: 'p', options: {} }
-    const { attempt } = resolveAttempt(null, printFingerprint(payload), () => 'key-1')
+    const { attempt } = resolveAttempt(null, [payload], () => 'key-1')
     let state = reduce({ type: 'print/begin', attempt })
     expect(state.print.submitting).toBe(true)
-    expect(state.print.attempt?.key).toBe('key-1')
+    expect(state.print.attempt?.keys[printFingerprint(payload)]).toBe('key-1')
 
     state = appReducer(state, { type: 'print/settled' })
     expect(state.print.submitting).toBe(false)
@@ -257,7 +310,7 @@ describe('步骤与打印尝试', () => {
 
   it('clears the busy flag when a submit is aborted', () => {
     const payload = { file_id: 'f', printer_id: 'p', options: {} }
-    const { attempt } = resolveAttempt(null, printFingerprint(payload), () => 'key-2')
+    const { attempt } = resolveAttempt(null, [payload], () => 'key-2')
     let state = appReducer(reduce({ type: 'print/confirm', pending: pending(payload) }), {
       type: 'print/begin',
       attempt,
