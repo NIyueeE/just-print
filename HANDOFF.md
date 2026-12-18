@@ -52,6 +52,15 @@ something the next session needs to know.
 - The release commit passed `just check` and `just tag-check`; `just image`
   built the full runtime image and passed `scripts/smoke.sh` end to end on the
   local Podman daemon.
+- `v0.6.0` is published:
+  - tag `v0.6.0` points at `abe991b58ca4c60d3c5b7a9eb1cd050bcc2ffb13`
+    (the release state plus the workflow fix below);
+  - release workflow run `50219036812` passed checks, SBOM, image smoke/scan,
+    GHCR push, attestations and publish; the public release is
+    <https://github.com/NIyueeE/just-print/releases/tag/v0.6.0> and carries
+    `sbom.cdx.json` and `image-digest.txt`;
+  - GHCR `ghcr.io/niyuee/just-print` is public and has `v0.6.0` and `latest`;
+  - CI run `50218944579` passed for the tagged commit.
 
 ## Decision log (why things are the way they are)
 
@@ -84,15 +93,19 @@ something the next session needs to know.
   `.cargo/audit.toml`; remove the waiver when upstream migrates.
 - CI does not use workflow-level `paths-ignore`: the required `full check
   chain` context must exist on docs-only PRs too.
+- Pushing an image attestation to GHCR needs registry credentials in the job;
+  `release.yml` logs in with the job token before `push-to-registry: true`.
+  The first v0.6.0 tag push failed at that step and was re-cut once after the
+  fix, with no public release published before the retry.
 
 ## Open threads
 
 - Branch protection on `main` is not configured yet: it should require the
   `full check chain` context and forbid force-pushes.
-- The `release` GitHub environment is not configured with a required reviewer;
-  releases publish automatically once the draft assets are ready. Add a
-  reviewer in repository settings if a manual approval gate is desired. The
-  first GHCR package may need manual visibility changes in package settings.
+- The `release` GitHub environment exists but has no protection rules or
+  required reviewers; releases publish automatically once the draft assets
+  are ready. Add a reviewer in repository settings if a manual approval gate
+  is desired.
 - `test-build.yml` has not been dispatched from this container yet.
 - `cargo outdated` remains advisory in the scheduled security workflow; no
   MSRV is declared.
