@@ -231,6 +231,21 @@ grep 'Ghostscript command line' /var/log/cups/error_log | tail -1   # 看 -r 是
 只有 CUPS 中可见的打印机会出现在 `/api/printers`；前端控制项直接来自 IPP 的
 `*-supported` / `*-default` 打印机属性，而不是 PPD / `lpoptions` 名称或 PJL 能力查询。
 
+### 份数选项为什么可能需要 PPD 标记
+
+镜像内置的 CUPS 2.4.10 / cups-filters 1.28.x 中，`pdftopdf` 依据 PPD 属性
+`*cupsManualCopies` 决定 `copies` 由过滤器链生成还是交给打印机硬件。
+`CUPS-PDF` 自带 PPD 缺少该标记，且 `cups-pdf` 后端忽略份数，所以入口脚本给
+这个调试队列补上 `*cupsManualCopies: True`。如果自定义 PPD 队列上报了
+`copies-supported`，却因为后端不支持硬件复制而静默只打一份，可在容器内检查
+并设置同一 PPD 标记：
+
+```bash
+grep -n '^\*cupsManualCopies' /etc/cups/ppd/<队列>.ppd
+```
+
+真正由硬件复制份数的打印机不要设置该标记，否则过滤器链和设备会各复制一次。
+
 ### 逐页打印间隔很长
 
 分辨率越高，容器里的 CUPS 过滤器需要为每一页生成的光栅数据越多。默认选最高档

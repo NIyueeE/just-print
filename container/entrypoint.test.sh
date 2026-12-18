@@ -24,6 +24,7 @@ sed -n \
   -e '/^usb_mdl()/,/^}/p' \
   -e '/^usb_device_id()/,/^}/p' \
   -e '/^ppd_line_matches_device()/,/^}/p' \
+  -e '/^force_manual_copies_ppd()/,/^}/p' \
   "$entrypoint" > "$funcs"
 for required in usb_device_id usb_mfg usb_mdl ppd_line_matches_device; do
   if ! grep -q "^$required()" "$funcs"; then
@@ -92,6 +93,18 @@ export JUST_PRINT_USB_OPTIONS='OptionDuplex=True Option1=True'
 expect "空格分隔选项" "$(usb_extra_options)" "OptionDuplex=True Option1=True"
 export JUST_PRINT_USB_OPTIONS=''
 expect "空选项" "$(usb_extra_options)" ""
+
+# PPD 软件复制标记：缺失时追加、已有 False 时改写、重复调用不产生重复项。
+ppd="$(mktemp)"
+trap 'rm -f "$funcs" "$ppd"' EXIT
+printf '*PPD-Adobe: "4.3"\n' > "$ppd"
+force_manual_copies_ppd "$ppd"
+expect "PPD 缺失时追加软件复制标记" "$(grep -c '^\*cupsManualCopies: True$' "$ppd")" "1"
+force_manual_copies_ppd "$ppd"
+expect "重复调用不重复追加" "$(grep -c '^\*cupsManualCopies:' "$ppd")" "1"
+printf '*cupsManualCopies: False\n' > "$ppd"
+force_manual_copies_ppd "$ppd"
+expect "PPD 已有 False 时改为 True" "$(grep -c '^\*cupsManualCopies: True$' "$ppd")" "1"
 
 if [ "$failures" -ne 0 ]; then
   echo "entrypoint helpers: $failures test(s) failed" >&2

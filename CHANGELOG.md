@@ -35,6 +35,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   state object. The touch-device top bar drops the backdrop blur to avoid
   scroll-time repaints.
 
+### Fixed
+
+- Multiple copies selected in the UI now print on the `CUPS-PDF` debug queue:
+  the entrypoint marks its PPD with `*cupsManualCopies: True` so CUPS 2.4.10 /
+  cups-filters 1.28.x `pdftopdf` generates the copies instead of assuming the
+  `cups-pdf` backend handles them. Existing persisted debug queues are
+  regenerated at startup.
+
 ### Removed
 
 - Removed `docs/releases/` and all per-release note files; `CHANGELOG.md` is the

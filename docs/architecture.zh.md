@@ -82,6 +82,10 @@ just-print/
   默认值。所以后端在标准属性之外附带同值的 PPD 风格属性
   `Resolution=<N>dpi`（`src/cups/options.rs`）：PPD 队列据此生效，其它队列把
   它当未知属性忽略。
+- 在镜像内置的 CUPS 2.4.10 / cups-filters 1.28.x 上，`pdftopdf` 依据 PPD 的
+  `*cupsManualCopies` 决定 `copies` 由过滤器链生成还是交给打印机硬件。
+  `CUPS-PDF` 自带 PPD 缺少该声明且后端忽略份数，所以入口脚本给这个调试队列的
+  PPD 补上 `*cupsManualCopies: True`；真实打印机的 PPD 仍以自身硬件复制能力为准。
 - 打印机快照带 10 秒 TTL 缓存 + singleflight 刷新；任务状态带 2 秒 TTL 缓存。
   前端轮询因此不会放大成 CUPS 请求风暴。活动任务轮询只向 CUPS 请求
   `which-jobs=not-completed` 且 `my-jobs=true` 的任务，历史记录不会随每 3 秒

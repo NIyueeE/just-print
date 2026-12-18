@@ -34,6 +34,21 @@ if ! lpstat -r 2>/dev/null | grep -q "scheduler is running"; then
   exit 1
 fi
 
+# CUPS 2.4.10 + cups-filters 1.28.x：pdftopdf 依据 PPD 的 *cupsManualCopies
+# 决定 copies 是由过滤器复制页面还是交给打印机硬件。cups-pdf 的示例 PPD
+# 未声明该属性，且它的后端不处理 argv[4] 的份数，结果界面选多份仍只输出一份。
+# 在创建/加载队列前把该自带的 PPD 标记为软件复制；只处理 cups-pdf，避免影响
+# 真正支持硬件复制的打印机。
+force_manual_copies_ppd() {
+  _ppd="$1"
+  [ -f "$_ppd" ] || return 0
+  if grep -q '^\*cupsManualCopies:' "$_ppd"; then
+    sed -i 's/^\*cupsManualCopies:.*/*cupsManualCopies: True/' "$_ppd"
+  else
+    printf '\n*cupsManualCopies: True\n' >> "$_ppd"
+  fi
+}
+
 # 调试打印机：cups-pdf（无真实打印机环境下的端到端验证）。
 if [ "${JUST_PRINT_CUPS_PDF:-0}" = "1" ]; then
   # 固定输出目录，便于在容器内直接检查生成的 PDF。
@@ -41,8 +56,12 @@ if [ "${JUST_PRINT_CUPS_PDF:-0}" = "1" ]; then
   # 作业的用户（容器内为 lp）解析。shellcheck 的 SC2016 在这里是误报，显式豁免。
   # shellcheck disable=SC2016
   sed -i 's|^Out .*|Out /var/spool/cups-pdf/${USER}|' /etc/cups/cups-pdf.conf
+  force_manual_copies_ppd /usr/share/ppd/cups-pdf/CUPS-PDF_opt.ppd
   if ! lpstat -p CUPS-PDF >/dev/null 2>&1; then
     lpadmin -p CUPS-PDF -E -v cups-pdf:/ -m lsb/usr/cups-pdf/CUPS-PDF_opt.ppd
+  elif ! grep -q '^\*cupsManualCopies: True' /etc/cups/ppd/CUPS-PDF.ppd 2>/dev/null; then
+    # 旧镜像或持久化的 /etc/cups 里已有队列：从修正后的 PPD 重新生成并加载。
+    lpadmin -p CUPS-PDF -m lsb/usr/cups-pdf/CUPS-PDF_opt.ppd
   fi
   echo "CUPS-PDF debug printer ready"
 fi

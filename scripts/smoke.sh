@@ -213,6 +213,42 @@ fi
 "$runtime" exec "$cid" sh -c \
   'find /var/spool/cups-pdf -name "*.pdf" -size +0c | grep -q .'
 
+step "print: copies option produces multiple copies"
+copies_json="$(curl -s -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d "{\"file_id\":\"$file_id\",\"printer_id\":\"CUPS-PDF\",\"options\":{\"copies\":\"2\"}}" \
+  "http://127.0.0.1:$PORT/api/print")"
+copies_job_id="$(printf '%s' "$copies_json" | sed -n 's/.*"job_id":"\([^"]*\)".*/\1/p')"
+if [ -z "$copies_job_id" ]; then
+  echo "copies print response: $copies_json"
+  exit 1
+fi
+copies_job_num="${copies_job_id##*-}"
+copies_job_json=""
+for _ in $(seq 1 30); do
+  copies_job_json="$(curl -s -H "Authorization: Bearer $TOKEN" \
+    "http://127.0.0.1:$PORT/api/jobs/$copies_job_id")"
+  if printf '%s' "$copies_job_json" | grep -q '"status":"completed"'; then
+    break
+  fi
+  sleep 1
+done
+if ! printf '%s' "$copies_job_json" | grep -q '"status":"completed"'; then
+  echo "copies job response: $copies_job_json"
+  exit 1
+fi
+copies_pdf="$("$runtime" exec "$cid" sh -c \
+  "find /var/spool/cups-pdf -name '*job_${copies_job_num}.pdf' | head -1")"
+if [ -z "$copies_pdf" ]; then
+  echo "copies output PDF for job $copies_job_num not found"
+  exit 1
+fi
+if ! "$runtime" exec "$cid" pdfinfo "$copies_pdf" | grep -q '^Pages:[[:space:]]*2$'; then
+  echo "copies output PDF does not contain 2 pages: $copies_pdf"
+  "$runtime" exec "$cid" pdfinfo "$copies_pdf" || true
+  exit 1
+fi
+
 step "invalid controls -> 400"
 test "$(curl -s -o /dev/null -w '%{http_code}' \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \

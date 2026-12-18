@@ -38,6 +38,16 @@ something the next session needs to know.
 - Released baseline: `v0.5.0` (tag still points at the pre-migration release
   commit). The migration itself is recorded under `## [Unreleased]`; no new
   tag has been created.
+- Post-migration fixes under `## [Unreleased]`: the `CUPS-PDF` debug PPD is
+  marked `*cupsManualCopies: True` so CUPS 2.4.10 / cups-filters 1.28.x
+  `pdftopdf` generates requested copies (the `cups-pdf` backend ignores
+  `argv[4]`), with an entrypoint regression test and a smoke assertion for
+  `copies=2`. The frontend state moved from whole-tree context subscriptions
+  to a selector-based store; unchanged poll results preserve state identity,
+  option fields subscribe only to their own value, upload progress only
+  re-renders the uploader/actions, and the touch-device top bar skips
+  backdrop blur. Preact remains the frontend framework (bundle/startup cost is
+  low; the lag was render fan-out, not framework overhead).
 - The migration workspace passed `just check`, `just verify`,
   `just build-release`, `just deps`, actionlint, shellcheck and the
   docs-gate self-test. `just image` built the full runtime image and passed
