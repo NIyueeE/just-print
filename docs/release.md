@@ -2,7 +2,7 @@
 
 > English | [简体中文](release.zh.md)
 
-The released baseline is `v0.5.0`. Cutting the next release is a review plus
+The released baseline is `v0.6.0`. Cutting the next release is a review plus
 a tag push:
 
 ```bash

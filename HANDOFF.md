@@ -35,23 +35,23 @@ something the next session needs to know.
   - Frontend linting was raised to the backend's strictness: TypeScript
     `strict` + `noUncheckedIndexedAccess`, and type-aware ESLint
     `strictTypeChecked` + `stylisticTypeChecked` with `jsx-a11y` strict.
-- Released baseline: `v0.5.0` (tag still points at the pre-migration release
-  commit). The migration itself is recorded under `## [Unreleased]`; no new
-  tag has been created.
-- Post-migration fixes under `## [Unreleased]`: the `CUPS-PDF` debug PPD is
-  marked `*cupsManualCopies: True` so CUPS 2.4.10 / cups-filters 1.28.x
-  `pdftopdf` generates requested copies (the `cups-pdf` backend ignores
-  `argv[4]`), with an entrypoint regression test and a smoke assertion for
-  `copies=2`. The frontend state moved from whole-tree context subscriptions
-  to a selector-based store; unchanged poll results preserve state identity,
-  option fields subscribe only to their own value, upload progress only
-  re-renders the uploader/actions, and the touch-device top bar skips
-  backdrop blur. Preact remains the frontend framework (bundle/startup cost is
-  low; the lag was render fan-out, not framework overhead).
-- The migration workspace passed `just check`, `just verify`,
-  `just build-release`, `just deps`, actionlint, shellcheck and the
-  docs-gate self-test. `just image` built the full runtime image and passed
-  `scripts/smoke.sh` end to end on the local Podman daemon.
+- Released baseline: `v0.6.0` (2026-12-18), containing the template migration,
+  the `CUPS-PDF` copies fix and the frontend state-performance work.
+  `## [Unreleased]` is empty.
+- v0.6.0 highlights:
+  - The `CUPS-PDF` debug PPD is marked `*cupsManualCopies: True` so CUPS
+    2.4.10 / cups-filters 1.28.x `pdftopdf` generates requested copies (the
+    `cups-pdf` backend ignores `argv[4]`); covered by entrypoint tests and a
+    smoke assertion for `copies=2`.
+  - Frontend state uses a selector-based store instead of whole-tree context
+    subscriptions; unchanged poll results preserve state identity, option
+    fields subscribe only to their own value, upload progress only re-renders
+    the uploader/actions, and the touch-device top bar skips backdrop blur.
+    Preact remains the framework (render fan-out, not browser framework
+    overhead, caused the lag).
+- The release commit passed `just check` and `just tag-check`; `just image`
+  built the full runtime image and passed `scripts/smoke.sh` end to end on the
+  local Podman daemon.
 
 ## Decision log (why things are the way they are)
 
@@ -87,13 +87,13 @@ something the next session needs to know.
 
 ## Open threads
 
-- Branch protection on `main` should require the `full check chain` context
-  and forbid force-pushes.
-- The `release` GitHub environment needs a required reviewer before a public
-  release can be published. The first GHCR package may need manual visibility
-  changes in package settings.
-- The first post-migration CI run and a `test-build.yml` dispatch have not been
-  observed from this container. Verify them after pushing the migration.
+- Branch protection on `main` is not configured yet: it should require the
+  `full check chain` context and forbid force-pushes.
+- The `release` GitHub environment is not configured with a required reviewer;
+  releases publish automatically once the draft assets are ready. Add a
+  reviewer in repository settings if a manual approval gate is desired. The
+  first GHCR package may need manual visibility changes in package settings.
+- `test-build.yml` has not been dispatched from this container yet.
 - `cargo outdated` remains advisory in the scheduled security workflow; no
   MSRV is declared.
 - `test-build.yml` uses a full commit SHA, branch, or tag as `ref`; an
