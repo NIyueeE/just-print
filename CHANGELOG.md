@@ -44,6 +44,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cups-filters 1.28.x `pdftopdf` generates the copies instead of assuming the
   `cups-pdf` backend handles them. Existing persisted debug queues are
   regenerated at startup.
+- The release workflow authenticates to GHCR before pushing the image build
+  provenance attestation, so a tagged release can finish publishing.
 
 ### Removed
 
