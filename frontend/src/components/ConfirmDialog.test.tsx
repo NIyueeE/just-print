@@ -40,6 +40,9 @@ describe('ConfirmDialog 可访问性', () => {
     const buttons = within(dialog).getAllByRole('button')
     const first = buttons[0]
     const last = buttons[buttons.length - 1]
+    if (first === undefined || last === undefined) {
+      throw new Error('确认对话框应至少包含两个按钮')
+    }
 
     last.focus()
     fireEvent.keyDown(document, { key: 'Tab' })

@@ -18,7 +18,7 @@ afterEach(() => {
 })
 
 describe('Notices', () => {
-  it('marks errors as alerts (no auto dismiss) and successes as status (auto dismiss)', () => {
+  it('marks errors as alerts (no auto dismiss) and successes as status (auto dismiss)', async () => {
     vi.useFakeTimers()
     render(
       <AppStateProvider>
@@ -30,7 +30,7 @@ describe('Notices', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('打印失败，请重试')
     expect(screen.getByRole('status')).toHaveTextContent('上传成功')
 
-    act(() => {
+    await act(() => {
       vi.advanceTimersByTime(AUTO_DISMISS_MS + 100)
     })
 

@@ -1,32 +1,51 @@
 # Just Print
 
-![CI](https://github.com/NIyueeE/just-print/actions/workflows/ci.yml/badge.svg)
+[![CI](https://github.com/NIyueeE/just-print/actions/workflows/ci.yml/badge.svg)](https://github.com/NIyueeE/just-print/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-基于 Rust + Preact 构建的打印机 Web 服务容器：镜像内置 CUPS、headless
-LibreOffice 与字体，上传的文档统一转换为 PDF 后交给 CUPS 打印。支持常见办公
-文档、图片、网页与纯文本等 172 种格式，以及 IPP Everywhere、USB 和网络打印机。
-仅支持 Linux，交付形态为单一 OCI 镜像，兼容 Docker 与 Podman。
+A printer web service container built with Rust + Preact: the image bundles
+CUPS, headless LibreOffice and fonts, converts uploaded documents to PDF and
+hands them to CUPS for printing. Supports 172 formats including common office
+documents, images, web pages and plain text, plus IPP Everywhere, USB and
+network printers. Linux only; ships as a single OCI image compatible with
+Docker and Podman.
 
-## 特性
+## Features
 
-- 单镜像交付：后端、前端、CUPS、LibreOffice 与字体一体。
-- 172 种 LibreOffice 可读格式统一转 PDF，并提供在线预览。
-- 一次可选择多个文件，批量上传后按列表顺序一键提交打印；每个文件独立成一个 CUPS 任务，部分失败重试不会重复提交已成功的文件。
-- 打印机、队列与任务状态由 CUPS 管理；USB 打印机自动建队列并优先匹配厂商 PPD（内置 HPLIP PCL 驱动），可用 `JUST_PRINT_USB_OPTIONS` 声明双面器等硬件选项。
-- 后端通过标准 IPP over HTTP 直接与 CUPS 通信，无逐请求子进程开销；打印机与任务状态带短 TTL 缓存。
-- 打印提交支持标准 `Idempotency-Key`：重试不会重复出纸，并可在响应丢失后按 `job-name` 对账找回任务。
-- 任务列表、状态查询与取消接口；上传、预览与失败重打都在界面上完成。
-- 内置 MCP 端点：Claude Code / Cursor 在终端里直接查设备、上传 PDF、提交打印；
-  一台设备一个连接，文件字节走一次性票据，令牌不进模型上下文（见 [docs/mcp.md](docs/mcp.md)）。
-- Markdown 按渲染样式打印：标题、代码块、表格与引用以文档排版输出，而非源码文本。
-- 容器内置中文（Noto CJK）与 Symbola 表情符号字体，emoji 不会变成豆腐块。
-- 前端按常用偏好预填打印选项：A4、双面长边装订与打印机默认分辨率；提交前有确认对话框。
-- Bearer 单令牌准入；未配置令牌时拒绝启动（fail-closed）；安全响应头与 CSP 默认开启。
-- `/healthz` 存活探针、`/readyz` 就绪探针与 `/api/metrics` Prometheus 指标。
-- 前端采用 Gruvbox 配色，提供上传、预览、控制项与任务状态展示；支持暗/亮主题与键盘操作，
-  并适配手机横竖屏、折叠屏与刘海安全区。
+- Single image delivery: backend, frontend, CUPS, LibreOffice and fonts in one.
+- All 172 LibreOffice-readable formats are converted to PDF with online preview.
+- Select several files at once, upload them as a batch and print them with one action; each file becomes its own CUPS job, and retrying a partial failure replays the files that already succeeded.
+- Printers, queues and job states are managed by CUPS; USB printers are
+  auto-queued with model-matched vendor PPDs (HPLIP PCL driver bundled), and
+  `JUST_PRINT_USB_OPTIONS` lets you declare installable hardware such as a
+  duplexer.
+- The backend talks to CUPS over standard IPP/HTTP with no per-request
+  subprocesses, and caches printer/job snapshots with a short TTL.
+- `POST /api/print` honours the standard `Idempotency-Key` header, so retries do
+  not produce duplicate prints and a lost response is reconciled via `job-name`.
+- Job list, status and cancel endpoints; upload, preview, print and retry all
+  run from the UI.
+- A built-in MCP endpoint: Claude Code and Cursor can inspect the device, upload
+  a PDF and submit it for printing from the terminal. One connection is bound to
+  one printer, file bytes travel through a one-time ticket, and the token never
+  enters the model context (see [docs/mcp.md](docs/mcp.md)).
+- Markdown prints as rendered documents: headings, code blocks, tables and
+  blockquotes are laid out as a document instead of raw source text.
+- Bundled Chinese (Noto CJK) and Symbola emoji fonts, so emoji never render as
+  tofu boxes.
+- The frontend pre-fills print options with common preferences (A4, long-edge
+  duplex, the printer's default resolution) and asks for confirmation before printing.
+- Bearer single-token access; the service refuses to start without a token
+  (fail-closed); security headers and CSP are on by default.
+- `/healthz` liveness, `/readyz` readiness and `/api/metrics` Prometheus metrics.
+- Gruvbox-themed frontend with upload, preview, controls and job states, plus
+  dark/light themes and full keyboard operation. The layout adapts to phone
+  portrait and landscape, foldables and display cutouts.
+- Strict frontend checks matched to the Rust lint policy: TypeScript strict
+  mode, type-aware ESLint (`strictTypeChecked` + `stylisticTypeChecked`),
+  `jsx-a11y` strict, Prettier and Vitest.
 
-## 快速开始
+## Quick start
 
 ```bash
 export JUST_PRINT_TOKEN="$(openssl rand -hex 32)"
@@ -36,40 +55,74 @@ docker run -d --name just-print -p 8080:8080 \
   ghcr.io/niyueee/just-print:latest
 ```
 
-Podman 只需将 `docker` 换成 `podman`。更多部署方式见
-[docs/deployment.md](docs/deployment.md)：
+For Podman, replace `docker` with `podman`. More deployment options are in
+[docs/deployment.md](docs/deployment.md):
 
-- Compose：`docker compose -f examples/compose.yaml up -d`
-- Podman Quadlet：[examples/just-print.container](examples/just-print.container)
-- 本地构建镜像：`just container`
+- Compose: `docker compose -f examples/compose.yaml up -d`
+- Podman Quadlet: [examples/just-print.container](examples/just-print.container)
+- Build and smoke-test locally: `just image`
 
-## 支持格式
+## Supported formats
 
-上传格式统一转换为 PDF 后提交给 CUPS；CUPS 根据驱动 / PPD 决定最终发送给打印机的
-语言。完整扩展名列表见 [docs/api.md](docs/api.md)。
+Uploaded formats are converted to PDF before being submitted to CUPS; CUPS
+decides the final printer language based on the driver / PPD. The full
+extension list is in [docs/api.md](docs/api.md).
 
-## 文档
+## Documentation
 
-- [Web API v1](docs/api.md)
-- [MCP 接入](docs/mcp.md)
-- [部署指南](docs/deployment.md)
-- [架构与实现](docs/architecture.md)
-- [本地开发与检查](docs/development.md)（门禁分层、git 钩子、CI 对齐）
+| Document | Content |
+|----------|---------|
+| [Web API](docs/api.md) | HTTP contract, errors, idempotency and uploads |
+| [MCP](docs/mcp.md) | terminal-first MCP endpoint and one-time tickets |
+| [Deployment](docs/deployment.md) | image, Compose, Quadlet, environment and printer setup |
+| [Architecture](docs/architecture.md) | backend structure, IPP integration and failure semantics |
+| [Development](docs/development.md) | local commands, hooks, CI, browser conventions and visual checks |
+| [Checks](docs/checks.md) | gate layers, docs-only path, CI and scheduled security |
+| [Lint policy](docs/lint-policy.md) | every lint and its level, waiver rules |
+| [Release](docs/release.md) | tag review, GHCR image, SBOM, attestations and test builds |
+| [Project structure](docs/structure.md) | what every file in this repository is for |
+| [HANDOFF.md](HANDOFF.md) | agent handoff: current state, decisions, open threads |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | how to contribute |
+| [SECURITY.md](SECURITY.md) | reporting vulnerabilities |
+| [AGENTS.md](AGENTS.md) | rules for AI coding agents (and humans) |
+| [CHANGELOG.md](CHANGELOG.md) | release notes and release history |
 
-## 开发门禁
+Every page under `docs/` has a `*.zh.md` 简体中文 counterpart; the README pair
+is mirrored too. Repository meta files (`AGENTS.md`, `HANDOFF.md`,
+`CONTRIBUTING.md`, `SECURITY.md`, `CHANGELOG.md`) are English-only.
 
-本地与 CI 共用同一套入口脚本，分层拦问题：
+## Development
+
+The backend is a Rust 2024 edition service; `rust-toolchain.toml` declares
+`channel = "stable"` with clippy and rustfmt. The frontend is Preact + Vite +
+TypeScript under `frontend/`.
 
 ```bash
-just init-hooks   # 一次性启用钩子
-# pre-commit  -> 轻门（卫生 / typos / 格式 / lint / shellcheck / CI 配置 lint）
-# pre-push    -> 重门（完整 check + 容器冒烟）
+git clone https://github.com/NIyueeE/just-print.git
+cd just-print
+
+# one-time setup per clone: activate hooks + install missing cargo tools
+just setup   # runs git config core.hooksPath githooks
+
+# run the full local check chain (pre-commit + pre-push)
+just check
+
+# build and smoke-test the runtime image locally
+just image
 ```
 
-CI 以**上游模式**复用同一份定义（`release.yml` 通过 `workflow_call` 调用
-`ci.yml`），推 tag 发布前必须先过全部门禁。详见
-[docs/development.md](docs/development.md#门禁分层轻门--重门)。
+Commits run the fast gates (format, secrets, machete, docs, clippy); pushes run
+`just verify` and `just deps`. Releases are tag-driven: `just tag` reviews the
+release state, and pushing the tag builds and publishes the GHCR image, SBOM
+and attestations with notes extracted from `CHANGELOG.md`. See
+[Checks](docs/checks.md) and [Release](docs/release.md).
+
+## Contributing
+
+PRs are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
-[MIT](LICENSE)
+Distributed under the MIT license. See [`LICENSE`](LICENSE) for details.
+
+© 2026 NIyueeE (100502009+NIyueeE@users.noreply.github.com)

@@ -322,14 +322,21 @@ export function summarizeOptions(
       keys.add(key)
     }
   }
-  return sortOptionKeys([...keys]).map((key) => {
+  return sortOptionKeys([...keys]).flatMap((key) => {
     const spec = printer.options[key]
-    const value = options[key]
-    return {
-      key,
-      label: controlLabel(key),
-      value:
-        value === undefined || value === '' ? '打印机默认' : describeOptionValue(key, spec, value),
+    if (spec === undefined) {
+      return []
     }
+    const value = options[key]
+    return [
+      {
+        key,
+        label: controlLabel(key),
+        value:
+          value === undefined || value === ''
+            ? '打印机默认'
+            : describeOptionValue(key, spec, value),
+      },
+    ]
   })
 }

@@ -20,6 +20,9 @@ RUN cargo build --release --locked
 
 # ---------- 运行镜像 ----------
 FROM docker.io/library/debian:trixie-slim
+# 发布工作流传入仓库地址，让 GHCR 包链接回仓库。
+ARG SOURCE_URL=""
+LABEL org.opencontainers.image.source=$SOURCE_URL
 # printer-driver-hpcups：HPLIP 的 PCL 驱动与 PPD（含 HP LaserJet 4000 等常见机型），
 # 让 USB 队列的型号匹配能命中厂商 PPD 而不是通用 PCL 兜底。
 # upgrade：apt-get install 只安装列出的包，基础镜像自带的包（libzstd1 等）会停在

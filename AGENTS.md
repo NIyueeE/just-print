@@ -1,102 +1,327 @@
-# Repository Guidelines
+# AGENTS.md — Repository Rules
 
-Just Print is a single-container printing web service: a Rust (axum + tokio) backend
-serving a Web API, an MCP endpoint and the static frontend, with CUPS, headless
-LibreOffice, and fonts built into the image. Uploaded documents are converted to PDF
-and handed to the in-container CUPS queue for printing. Linux-only; the OCI image
-built from `Containerfile` is the only delivery form (Docker and Podman compatible).
+This file governs AI coding agents (and, equally, human contributors) working
+in this repository. Read it fully before making any change; when resuming an
+interrupted session, treat it as a fresh entry and redo the §1 self-check.
+HANDOFF.md records the current working state (decisions, open threads) — read
+it right after this file. If this file contradicts the actual code, the code
+wins — and §3 requires fixing the docs in the same change.
 
-## Project Structure & Module Organization
+Just Print is a single-container printing web service: a Rust (axum + tokio)
+backend serves the Web API, an MCP endpoint and the static Preact frontend;
+the image bundles CUPS, headless LibreOffice and fonts. Uploaded documents are
+converted to PDF and handed to CUPS. Linux-only; the OCI image built from
+`Containerfile` is the only delivery form.
 
-- **Backend** (Rust 2024, axum + tokio + tower-http) under `src/`:
-  - `src/main.rs` — entry point: config, tracing, background temp-file cleanup task, `axum::serve`.
-  - `src/api/` — HTTP handlers: `mod.rs` (router + security headers + static-frontend fallback), `auth.rs` (Bearer middleware, constant-time compare), `middleware.rs` (request id/tracing span, metrics, request timeout), `files.rs` (streaming multipart upload + PDF preview + delete), `formats.rs` (supported extensions, single source of truth), `printers.rs` (printer list + IPP option catalog), `print.rs` (option encoding + idempotent `Print-Job` submit + failure reconciliation), `jobs.rs` (job list/status/cancel), `health.rs` (`/healthz`, `/readyz`, `/api/metrics`).
-  - `src/cups/` — CUPS integration via standard IPP over HTTP (`ipp` crate): `mod.rs` (`CupsClient` with printer/job TTL caches + singleflight), `options.rs` (IPP attribute → option catalog + job-attribute encoding). No `lp`/`lpstat`/`lpoptions`/`ipptool` subprocesses, no PJL sessions, no device discovery; CUPS owns queues and scheduling.
-  - `src/mcp/` — MCP endpoint: `mod.rs` (`/mcp` route, device header, transport config), `backend.rs` (tools call the assembled `/api` routes and translate errors), `tools.rs` (the atomic tool surface).
-  - `src/conversion.rs` — document → PDF: PDF magic-check passthrough, Markdown → styled HTML (`pulldown-cmark`, raw HTML escaped), all other formats via `soffice --headless` (2 concurrent slots, 2 min timeout).
-  - `src/store.rs` — in-memory `FileStore` with reference counting (`FileGuard` RAII) and TTL cleanup; only converted temp PDFs are tracked, jobs live in CUPS.
-  - `src/tickets.rs` — one-time upload tickets for the terminal/MCP byte path.
-  - `src/idempotency.rs` — `Idempotency-Key` store (fresh/replay/conflict/in-progress) with TTL and capacity.
-  - `src/jobs.rs` — in-memory job metadata registry (`JobRecord`: file link, name, options) with TTL/capacity.
-  - `src/metrics.rs` — dependency-free Prometheus registry (counters, gauges, fixed-bucket histograms).
-  - `src/config.rs` — environment-variable config with fail-closed token validation (all limits are tunable).
-  - `src/state.rs` — `AppState` (config, store, IPP client, idempotency store, job registry, metrics, upload/conversion semaphores) and `TempDir`.
-  - `src/error.rs` — unified `AppError` → JSON envelope `{"error": {"code", "message"}}`, mapping CUPS failures to `503`/`504`/`502` and setting `Retry-After`.
-  - `src/ids.rs` — CSPRNG id generator (UUID v4, 32 hex chars).
-- **Frontend**: Preact + Vite + TypeScript under `frontend/`; reusable UI in `frontend/src/components/` (`TokenGate` / `Uploader` / `PrinterPanel` / `JobList` / `FlowSteps` / `Tooltip` / `ConfirmDialog` / `Notices` / `ThemeToggle`), API types and calls in `frontend/src/api.ts`, shared state in `frontend/src/state.ts`, design tokens in `frontend/src/styles/tokens.css`, per-component CSS next to each component, icons in `icons.tsx`. ESLint (`jsx-a11y`) + Prettier + Vitest. `bun run build` runs `tsc -b && vite build`; `bun run lint` and `bun run test:run` are part of `just frontend`. Responsive and cross-engine conventions live in `docs/development.md` under "响应式与浏览器兼容约定".
-- **Runtime container**: `Containerfile` (multi-stage: bun frontend build → rust release build → Debian trixie-slim with CUPS, LibreOffice, Ghostscript, poppler-utils, CJK/Symbola fonts) and `container/entrypoint.sh` (starts CUPS; optional cups-pdf debug printer, Avahi/IPP discovery, USB printer auto-add that matches drivers by IEEE 1284 device-id (vendor+model) with a bundled HPLIP driver and no cross-vendor guessing, and `JUST_PRINT_USB_OPTIONS` for installable PPD options such as a duplexer; helper logic is covered by `container/entrypoint.test.sh`).
-- **Docs and deployment**: API contract in `docs/api.md`, MCP contract in `docs/mcp.md`, guides in `docs/architecture.md`, `docs/development.md`, `docs/deployment.md`; per-release notes in `docs/releases/`; Compose and Quadlet examples in `examples/`; CI and release workflows in `.github/workflows/`.
+## 1. Entering the repository: routine self-check (every time)
 
-## Build, Test, and Development Commands
+Before touching anything, verify three things:
 
-Requires `just`, Rust, and Bun; container builds need Podman or Docker. See
-[Local environment notes](#local-environment-notes-dev-container) for two toolchain
-gotchas that break the gates.
+1. **pre-commit is enabled** — `git config core.hooksPath` must print
+   `githooks`. If empty, run (prefer `just setup`, which also installs missing
+   tools):
 
-- `just check` – full backend + frontend validation (the CI job).
-- `just gate-light` – light gate (fast local gate: hygiene, typos, fmt/prettier/eslint, shellcheck, entrypoint logic tests, actionlint/hadolint/zizmor). Runs on pre-commit.
-- `just gate-heavy` – heavy gate (`just check` + `scripts/smoke.sh` container smoke). Runs on pre-push.
-- `just backend` – `cargo fmt --check`, clippy `--all-targets --all-features -D warnings`, `cargo test --all-features`.
-- `just frontend` – frozen-lockfile install (`bun install --frozen-lockfile`) + `bun run typecheck` + `bun run lint` + `bun run format:check` + `bun run test:run` + `bun run build`.
-- `just audit` – dependency advisories/licenses (Rust + npm). Set `PROBE=strict` to fail when the tool is missing (CI).
-- `just container` – build local image `ghcr.io/niyueee/just-print:local` (auto-selects podman or docker).
-- `just debug` – build and run a foreground container with `JUST_PRINT_CUPS_PDF=1`; requires `JUST_PRINT_TOKEN` set first.
-- `just init-hooks` – `git config --local core.hooksPath .githooks` so pre-commit runs the light gate, pre-push the heavy gate, and commit-msg validates Conventional Commits. `just remove-hooks` undoes it.
-- `cd frontend && bun run dev` – Vite dev server proxying `/api` to `http://localhost:8080`; run the backend (`cargo run` with `JUST_PRINT_TOKEN` set, or `just debug`) for API work.
-- Visual UI walk-through without CUPS/LibreOffice on the host (mock API + headless Chromium/Playwright + imageread) is documented in `docs/development.md` under "前端视觉检查（无容器环境）".
-- **Gate layers**: local hooks (`scripts/gate-light.sh`, `scripts/gate-heavy.sh`, `scripts/smoke.sh`) and `.github/workflows/ci.yml` share the same scripts, so a local heavy-gate pass matches CI; `release.yml` reuses CI via `workflow_call` (upstream mode).
+   ```bash
+   git config core.hooksPath githooks
+   ```
 
-## Local environment notes (dev container)
+2. **check tools are installed** — four external tools must be on PATH
+   (`cargo-outdated` is for the advisory `just freshness` recipe and the
+   scheduled security workflow):
+
+   ```bash
+   command -v cargo-machete cargo-audit cargo-outdated cargo-deny
+   ```
+
+   Install whatever is missing (with `--locked`):
+
+   ```bash
+   cargo install cargo-machete cargo-audit cargo-outdated cargo-deny --locked
+   ```
+
+   Bun is required for the frontend and for `just deps`; Docker or Podman is
+   required for `just image`. `just setup` warns when Bun is missing.
+
+3. **toolchain** — `rust-toolchain.toml` declares `channel = "stable"`; rustup
+   resolves the latest stable automatically. Never hardcode a version number
+   and never bypass this file.
+
+When in doubt about environment health, run `githooks/pre-commit` end to end
+as a smoke test (the first run fetches the RustSec database; slowness is
+normal).
+
+## 2. Lint errors: waiver discipline
+
+Principle: **fix the code first; a waiver is the last resort, and only
+code-level.**
+
+- Never "make errors disappear" by editing `Cargo.toml` `[lints]`,
+  `githooks/pre-commit`, or any check command.
+- When a waiver is truly needed, relax **in code only**:
+  - prefer `#[expect(clippy::lint_name)]` (it starts producing a compile
+    warning once the lint stops firing, preventing stale allows), fall back to
+    `#[allow(clippy::lint_name)]`;
+  - minimal scope: a single statement or one function; never function groups,
+    module-level `#![allow(...)]`, or crate-level relaxation;
+  - a one-line reason comment at the waiver point is mandatory (plus a linked
+    issue, if any).
+- Only two legitimate scenarios:
+  1. **genuinely unavoidable** — the business need demands it and no equally
+     reasonable alternative exists;
+  2. **upstream problems** — false positives, macro/derive-generated code, or
+     audit noise from dependencies themselves (e.g. RustSec unmaintained
+     notices).
+- The single manifest-level relaxation is clippy `multiple_crate_versions`:
+  the IPP/rustls tree pulls two `tower-http` versions owned by upstream crates.
+  It is documented next to the lint in `Cargo.toml`.
+- All other audits and extra checks (machete, audit, deny, docs-sync, and
+  anything added later) follow the **same discipline**: fix if fixable; waive
+  only as above when truly unfixable. Never delete, comment out, or bypass a
+  check.
+- The chain has three local moments: **fast gates** (`githooks/pre-commit`:
+  fmt / secrets / machete / docs / clippy) run on commit, **heavy gates**
+  (`githooks/pre-push`: `just verify` / `just deps`) run on push, and the
+  **release review** (`githooks/pre-tag`: tag↔version, changelog shape, clean
+  tree, advisory checklist) runs on a `v*` tag. CI runs the context-free gates
+  (`just verify`, `just build-release`, `just deps`, `just image`) plus
+  workflow/hook lint; a scheduled security workflow re-checks advisories on an
+  unchanged tree. The release review is not part of `just check`.
+  All of them are "the checks" and bound by this discipline.
+
+## 3. Before every commit: docs ↔ code alignment (every commit)
+
+- Verify the docs still tell the truth about the code:
+  - lint tables in docs/lint-policy.md / docs/lint-policy.zh.md ↔
+    `[lints]` in `Cargo.toml`;
+  - gate tables in docs/checks.md / docs/checks.zh.md ↔ the actual commands in
+    the hooks (`githooks/pre-commit`, `githooks/pre-push`,
+    `githooks/pre-tag`);
+  - README.md / README.zh.md as landing pages: quick-start commands, docs
+    index links, and feature claims still hold;
+  - toolchain description ↔ `rust-toolchain.toml`; layout ↔
+    docs/structure(.zh).md; command examples; version numbers;
+  - source doc comments (`//!` / `///`) ↔ actual behavior.
+- **Mirror scope.** Every page under `docs/` (`*.md` + `*.zh.md`) and the
+  README pair are bilingual and must change together; never update one
+  language only. Repository meta files (`AGENTS.md`, `HANDOFF.md`,
+  `CONTRIBUTING.md`, `SECURITY.md`, `CHANGELOG.md`) are English-only by
+  decision — do not create `*.zh.md` for them.
+- Changing lint config or the check chain requires syncing the affected docs
+  pages, both READMEs, and this file **in the same commit**.
+- The mechanical part is automated in `githooks/check-docs`, wired into the
+  pre-commit chain. It covers greppable invariants (hook commands ↔
+  docs/checks in both directions, lint names ↔ docs/lint-policy, edition,
+  channel, just recipes cited by live pages, README docs index, mirror
+  completeness and heading parity, frontend strictness, CI/release/security
+  wiring, composite actions, SBOM and attestation wiring, CHANGELOG extraction
+  and skeleton, test-build entry, release profile, image recipe, secret-scan
+  and pre-tag wiring). **Semantic alignment** (outdated prose, runnable
+  examples, consistent tone) stays with the agent or a human reviewer.
+
+## 4. Commit message convention
+
+- **English only**, regardless of the author's language.
+- Conventional Commits prefixes: `feat:`, `fix:`, `docs:`, `chore:`,
+  `refactor:`, `test:`, `ci:`, `perf:`.
+- Subject line: imperative mood ("add", not "added"), ≤ 72 characters, no
+  trailing period.
+- Body (optional): explain **why**, wrap long lines; breaking changes append
+  `!` to the type and carry a `BREAKING CHANGE:` footer.
+- Every commit must pass the pre-commit gate — it runs automatically; do not
+  use `--no-verify`.
+
+## 5. Releases: tag-driven, automated
+
+- **Releases are tag-driven.** The only trigger of a release is pushing a
+  `v*` tag; `.github/workflows/release.yml` owns the whole flow and no other
+  path publishes a release.
+- `CHANGELOG.md` is the **single source of release notes**, maintained in
+  [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format and
+  following [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+- During development, record notable changes under `## [Unreleased]` — or in
+  the upcoming release's dated section once it exists and that release is
+  being prepared.
+- Before tagging, move that content into a dated section:
+  `## [x.y.z] - YYYY-MM-DD` (the git tag is the same version with a `v`
+  prefix, e.g. `v0.6.0`).
+- `Cargo.toml` is the single version source; `Cargo.lock` must be in sync.
+  The frontend package intentionally carries no version.
+- Pushing a `v*` tag triggers `.github/workflows/release.yml`, which:
+  1. proves the tag commit is on `main`, verifies `Cargo.lock` with `--locked`,
+     and re-runs `just verify` and `just deps`,
+  2. creates a **draft** GitHub Release from the matching `CHANGELOG.md`
+     section,
+  3. generates a CycloneDX SBOM, builds and smoke-tests the runtime image,
+     scans it with Trivy, pushes the GHCR image and records its digest,
+  4. generates GitHub build-provenance attestations for the release assets
+     and the image,
+  5. publishes the draft only after every artifact is ready, in the protected
+     `release` environment.
+- Release targets and the image platform live in `.github/targets.json`
+  (`linux/amd64`). The package name comes from `Cargo.toml`. There are no
+  standalone binary archives; the OCI image is the only deliverable.
+- A missing, duplicated, undated or empty changelog section **fails the
+  release**. Fix: add or correct the section, delete and re-push the tag.
+  Never hand-edit release notes on GitHub; the changelog is the source.
+- **Run the review before creating a tag.** `just tag-check` runs
+  `githooks/pre-tag` without tagging; `just tag` runs it and creates the
+  annotated tag only after it passes. `githooks/pre-push` runs the same review
+  for every `v*` tag in a push, against the tag's commit. A tag-only push
+  stops after the review; the tagged commit's heavy gates ran on its branch
+  push, so run `just check` on the commit first if it never went through one.
+- The review checks: tag name ↔ `Cargo.toml` version, `Cargo.lock` sync,
+  exactly one dated `## [x.y.z] - YYYY-MM-DD` section with prose and an empty
+  `[Unreleased]`, a clean working tree and an absent tag (local mode), plus an
+  advisory checklist. `release.yml` re-enforces the version, changelog,
+  ancestry, lock and gate invariants remotely; a failed image, scan, SBOM or
+  attestation leaves a draft, never a partial public release.
+- **Tag the release state.** Create the tag on the commit that contains the
+  version, the changelog section and the release-state docs. A docs commit
+  pushed after the tag is outside that release. If a published tag is wrong,
+  treat the fix as a re-release and get explicit approval.
+- **Pre-releases are supported.** A SemVer tag with a prerelease suffix
+  (`vX.Y.Z-rc.N`) is marked as a GitHub prerelease, is not marked "Latest",
+  and does not move the GHCR `latest` tag; only its version tag is pushed.
+  Stable tags set both "Latest" markers.
+- **Tag-push policy: no casual release pushes.** Commits are always allowed —
+  the fast gates guard them and they trigger nothing public. Pushing a `v*`
+  tag is a deliberate release act; **all** of the following must hold before
+  pushing one:
+  1. an explicit human request (agents must never create release tags on
+     their own initiative);
+  2. `version` in `Cargo.toml` equals the tag version, and `Cargo.lock` is
+     in sync;
+  3. exactly one dated `## [x.y.z] - YYYY-MM-DD` section exists in
+     `CHANGELOG.md`, with prose, and `[Unreleased]` is empty;
+  4. `just check` is green on the tagged commit (and `just tag-check` passes).
+  Re-tagging is allowed only to fix a failed release (delete the tag, fix,
+  re-push). For verifying a commit without releasing, use CD test builds (§6).
+
+## 6. CD test builds: per-commit image artifacts
+
+- `.github/workflows/test-build.yml` builds and smoke-tests the runtime image
+  from any commit without creating a release: dispatch it manually from the
+  Actions tab, choose a `ref` (full commit SHA, branch, or tag) and `targets`
+  (`linux`).
+- Artifacts are ephemeral (7-day retention) and are never a Release — do not
+  hand out release links for them, and do not reference them in the
+  changelog.
+- Typical uses: verifying that a specific commit builds and runs before
+  tagging (§5), and reproducing platform-specific issues on an exact commit.
+
+## 7. Project-specific constraints
+
+- The backend is Rust 2024 with strict lints (`missing_docs = "deny"`,
+  `warnings = "deny"`, clippy `pedantic` and `cargo` denied); public items need
+  doc comments. No `unwrap`, `expect`, `panic`, or direct indexing.
+- The frontend is Preact + Vite + TypeScript under `frontend/`; `just frontend`
+  runs strict TypeScript, type-aware ESLint (`strictTypeChecked` +
+  `stylisticTypeChecked`), `jsx-a11y`, Prettier, Vitest and the production
+  build. Browser and responsive conventions live in docs/development.md.
+- The runtime container is `Containerfile` (Bun frontend build → Rust release
+  build → Debian trixie with CUPS/LibreOffice/fonts) plus
+  `container/entrypoint.sh`; entrypoint logic tests are in
+  `container/entrypoint.test.sh`.
+- Code comments, doc comments and both language variants of docs use the
+  project's established prose conventions. Keep comparisons with older
+  designs out of reference docs; those belong in `CHANGELOG.md`.
+- `JUST_PRINT_TOKEN` is required and fail-closed. Never commit tokens,
+  credentials, or machine-specific paths.
+
+## 8. Day-to-day operations
+
+- commit → fast gates; push to a branch → heavy gates; **push of a `v*` tag →
+  release review, then release (§5, deliberate)**; a docs-only commit or push
+  takes the two-gate path (`githooks/docs-only`). PR or push to `main` → CI
+  classifies the change set: code runs the secret scan, `just verify`,
+  `just build-release`, `just deps`, `just image`, image scanning, compose
+  validation and workflow/hook lint; docs run the secret scan and the docs
+  gate. CI, release and test-build share `.github/actions/rust-setup` and
+  `.github/actions/rust-gates`.
+  The always-present `full check chain` job is the required check, so a
+  docs-only PR is not blocked by a missing context. Branch protection on
+  `main` requires that check, forbids force-pushes, and auto-deletes merged
+  branches. A weekly security workflow re-checks advisories without a push.
+- Formatting: `just fmt` auto-fixes; `just check` rehearses the local hooks
+  before committing; `just verify` runs the deterministic CI/release subset.
+- Dependencies: add or remove them only through cargo — `cargo add` (add
+  `--dev` for dev-dependencies) and `cargo remove`. Never hand-edit the
+  `[dependencies]` / `[dev-dependencies]` tables in `Cargo.toml`: `cargo add`
+  resolves a compatible version requirement and updates `Cargo.lock` in the
+  same step, avoiding hand-written specs that drift from the lock or trip the
+  dependency gates.
+- Maintenance: Dependabot opens grouped weekly updates for GitHub Actions and
+  cargo dependencies; they merge only with CI green. `cargo outdated` is
+  advisory in the scheduled security workflow, not a blocking gate.
+- Security reports go through GitHub's private vulnerability reporting
+  (SECURITY.md), never public issues.
+
+## 9. Working discipline (daily rules)
+
+- **Stage with eyes open.** Review `git status` and stage selectively
+  (`git add -p`); never blanket `git add -A` while the worktree holds
+  unrelated changes. One commit = one logical change: features, refactors,
+  and fixes do not share a commit.
+- **main stays releasable.** Direct pushes to main are allowed, so CI red on
+  main is the top priority — fix it before starting new work; experiments go
+  to a branch.
+- **No drive-by dependency upgrades.** Upgrades are Dependabot's job (or a
+  dedicated commit); never bundle them into feature work — keep bisect clean.
+- **CHANGELOG as you go.** A user-visible change and its entry in the current
+  release section (`## [Unreleased]`, or the upcoming release's dated section
+  while it is being prepared) land in the same commit; never backfill at
+  release time (§5).
+- **Prove it, don't assume it.** Every "it works" claim must be backed by
+  real command output from this session; no output, no claim.
+- **No corpses.** Commented-out code and `todo!()` stubs get removed, not
+  accumulated.
+- **End-of-session ritual.** A session ends with `just fmt` + `just check`,
+  everything committed and pushed — never a dirty tree, never unpushed
+  commits.
+- **Timebox rabbit holes.** Three failed attempts on the same problem: stop,
+  write the findings into HANDOFF.md, and ask the human.
+- **Clear → act; ambiguous or irreversible → ask.** Renames, deletions,
+  settings changes, and anything touching releases need the human's go.
+- **Secrets never enter the repository.** Tokens, keys, and credentials live
+  in repo settings / environment only — never in code, docs, or commits.
+  Enforced mechanically by `githooks/check-secrets` in the pre-commit chain;
+  a line that must carry a secret-shaped string takes a
+  `security-scan:allow` marker with a reason.
+
+## 10. Local environment notes (dev container)
 
 Two toolchain facts that are easy to lose an hour to:
 
-- **`bun` is not on `PATH`.** It is installed at `~/.bun/bin/bun`, but fresh shells do
-  not include it, and the gates call `bun` directly, so `just gate-light` dies with
-  `bun: not found` (exit 127). Prefix commands with
-  `export PATH="$HOME/.bun/bin:$PATH"` or add it to the shell profile.
-- **git HTTPS to github.com can fail with a TLS error.** `fetch` and `push` may die
-  with `GnuTLS handshake failed: The TLS connection was non-properly terminated`
-  (curl 35) while `gh` API calls keep working. Fixed per repository with
-  `git config http.version HTTP/1.1` (already set in this clone).
+- **`bun` may not be on `PATH`.** It is installed under the persistent home
+  directory, but fresh shells may not include it, and the gates call `bun`
+  directly. Prefix commands with `export PATH="$HOME/.bun/bin:$HOME/.local/bin:$PATH"`
+  or add it to the shell profile.
+- **git HTTPS to github.com can fail with a TLS error.** `fetch` and `push` may
+  die with `GnuTLS handshake failed: The TLS connection was non-properly
+  terminated` (curl 35) while `gh` API calls keep working. Fixed per repository
+  with `git config http.version HTTP/1.1`.
 
-## Coding Style & Naming Conventions
+## 11. Documentation map
 
-- **Rust lints** are declared in `Cargo.toml` (`[lints.rust]` / `[lints.clippy]`): rust denies `unsafe_code`, `missing_docs`, `non_ascii_idents`, `warnings`; clippy denies `all`, `pedantic`, `cargo`, `unwrap_used`, `expect_used`, `panic`, `indexing_slicing`. Prefer `Result`/`?`; never `unwrap`, `expect`, `panic`, or index directly.
-- **Names**: snake_case modules and test functions; every public item needs a doc comment (`missing_docs` is deny).
-- **Language**: code comments, doc comments, and docs under `docs/` are written in Chinese; commit subjects are English.
-- **Docs**: reference docs (`docs/api.md`, `architecture.md`, `deployment.md`, `mcp.md`) describe current behavior directly; comparisons with older designs belong in release notes. Use 「」 for quotations, and keep prose free of AI-writing tells (not-X-but-Y staging, forced triads, inflated claims, decorative bold or arrows) — the humanizer skill lists the patterns.
-- **Frontend**: `tsc -b` type-checking; Preact functional components in PascalCase `.tsx` files, camelCase functions/variables, styles in `app.css` / `index.css`.
+| Question | Where |
+|----------|-------|
+| What each gate runs, how to handle a block | docs/checks.md |
+| Lint levels and waiver rules | docs/lint-policy.md |
+| Release mechanics, test builds | docs/release.md |
+| What every file in this repo is for | docs/structure.md |
+| Product API / MCP / deployment / architecture | docs/api.md, docs/mcp.md, docs/deployment.md, docs/architecture.md |
+| Local development and browser conventions | docs/development.md |
+| Current working state, decisions, open threads | HANDOFF.md |
 
-## Testing Guidelines
+Every page under `docs/` has a `*.zh.md` counterpart, and the README pair is
+mirrored; repository meta files (`AGENTS.md`, `HANDOFF.md`, `CONTRIBUTING.md`,
+`SECURITY.md`, `CHANGELOG.md`) are English-only. §3 governs the sync.
 
-- Backend tests are inline `#[cfg(test)] mod tests` blocks using `#[test]` / `#[tokio::test]`, focused on parsers and pure logic without a live CUPS or LibreOffice.
-- Name tests descriptively in snake_case, e.g. `parses_lpstat_printer_blocks`, `markdown_escapes_raw_html`, `rejects_unknown_and_invalid_option_values`.
-- Run them with `cargo test --all-features` or `just backend`.
-- Frontend has Vitest component/unit tests plus ESLint a11y rules; `just frontend` type-checks, lints, tests and builds. CI adds a container image build with an end-to-end smoke test (401 without token, readiness, upload → preview → print → completed on the CUPS-PDF printer, idempotent replay, job list/cancel, file delete) plus dependency audit, image vulnerability scan and `docker compose config` validation.
+## 12. One-line summary
 
-## Dependency audit and security updates
-
-- `just audit` runs `cargo audit` plus the frontend advisory check (`bun audit --audit-level=high`). CI runs the same checks, but the RustSec advisory database is fetched live, so an advisory published after a release fails the audit job even for docs-only pushes.
-- To clear one: read the advisory id from the failed job (`gh run view <run-id> --log-failed`), update the crate (`cargo update -p <crate> --precise <fixed-version>`), then re-run `cargo audit --deny warnings` and `bun audit --audit-level=high` locally.
-- A dependency-only fix ships as a patch release: bump the version, add `docs/releases/vX.Y.Z.md`, commit `chore(release): vX.Y.Z`, tag and push. Say in the notes whether the flaw reaches this codebase; RUSTSEC-2026-0433 for example only affected `pulldown-cmark` builds with `ENABLE_WIKILINKS`, which this repo never enables.
-
-## Release process
-
-- The version lives in `Cargo.toml` and `frontend/package.json`; bump both together.
-- Add `docs/releases/vX.Y.Z.md`. Every note follows the same skeleton: change sections first, then `🧪 测试与验证`, `🚀 镜像` (the two `ghcr.io/niyueee/just-print` tags plus the `docker` / `podman pull` block) and `升级说明`.
-- Commit as `chore(release): vX.Y.Z`, tag `vX.Y.Z`, then push the tag. `release.yml` re-runs the full CI on the tag and only then builds and pushes the image to ghcr.io and creates the GitHub Release from the notes file; an existing draft is refreshed and published, an already published release is left alone.
-- To sync the notes of an already published release (after a notes rewrite), run `gh release edit <tag> --notes-file docs/releases/<tag>.md`.
-
-## Commit & Pull Request Guidelines
-
-- Use Conventional Commits (`feat:`, `fix:`, `docs:`, `ci:`); keep subjects imperative and concise (English), and explain why in the body.
-- Run `just check` before opening a PR; the pre-commit hook enforces it on every commit once `just init-hooks` has been run.
-- Summarize the change, link related issues, describe testing, and add screenshots for UI changes. Avoid unrelated edits.
-
-## Security & Configuration
-
-- `JUST_PRINT_TOKEN` is required; the service fails closed (refuses to start) when unset or empty. All `/api/*` routes except `/healthz` require `Authorization: Bearer <token>`, compared in constant time (`subtle`).
-- Never commit tokens, credentials, or machine-specific paths; environment variables are documented in `docs/deployment.md` and `README.md`.
-- The container is the only delivery form; the backend serves plain HTTP and TLS is terminated by a gateway/reverse proxy.
-- `POST /api/print` accepts the standard `Idempotency-Key` header; the server replays the stored response for the same key+payload and reconciles a lost `Print-Job` response through the IPP `job-name` marker to avoid duplicate prints.
-- Uploaded files live in `/tmp/just-print` (refcounted, 30 min TTL, cleaned every minute) and are lost on restart; CUPS keeps its own spool. Job metadata and idempotency keys are in memory only.
+> Self-check the environment on entry; when a check blocks you, fix the code —
+> waive only as a last resort, locally, with a named reason; keep docs and
+> code in the same commit; write commit messages in english; commits are free,
+> release tags are deliberate; let releases speak through CHANGELOG.md; prove
+> every claim with real output; end sessions clean; secrets never enter the
+> repo.

@@ -1,0 +1,10 @@
+[
+  {
+    "id": "linux-amd64",
+    "group": "linux",
+    "os": "ubuntu-24.04",
+    "platform": "linux/amd64",
+    "release": true,
+    "test_build": true
+  }
+]

@@ -35,6 +35,7 @@ import {
   MAX_JOB_VIEWS,
   useAppDispatch,
   useAppState,
+  type JobCounts,
   type PendingPrint,
 } from '../state'
 import { Tooltip } from './Tooltip'
@@ -60,7 +61,9 @@ const STATUS_TIPS: Record<DisplayStatus, string> = {
   unknown: '已清理：CUPS 已清除该任务记录',
 }
 
-const COUNT_TIPS: Record<string, string> = {
+type JobCountKey = keyof JobCounts
+
+const COUNT_TIPS: Record<JobCountKey, string> = {
   total: '列表中的任务总数（含已结束）',
   active: '进行中：排队中 + 打印中',
   completed: '已完成：打印成功',
@@ -174,7 +177,9 @@ export function JobList() {
         })
       },
     )
-    return () => controller.abort()
+    return () => {
+      controller.abort()
+    }
   }, [state.token, dispatch, authGuard])
 
   const hasActive = jobs.views.some((job) => isActiveJobStatus(job.status))
@@ -202,7 +207,7 @@ export function JobList() {
           (job) => isActiveJobStatus(job.status) && !activeIds.has(job.id),
         )
         const refreshed = await refreshPendingJobs(pending, signal)
-        if (isSessionEpochCurrent(epoch) && !signal.aborted && refreshed.length > 0) {
+        if (isSessionEpochCurrent(epoch) && refreshed.length > 0) {
           dispatch({ type: 'jobs/upsert', jobs: refreshed })
         }
       } catch (error) {
@@ -304,7 +309,9 @@ export function JobList() {
             class="ghost ghost--sm ghost--icon tip jobs__clear"
             data-tip={`从列表移除已结束的任务（${terminalCount} 个）`}
             aria-label={`从列表移除已结束的任务（${terminalCount} 个）`}
-            onClick={() => dispatch({ type: 'jobs/clear-finished' })}
+            onClick={() => {
+              dispatch({ type: 'jobs/clear-finished' })
+            }}
           >
             <TrashIcon size={14} />
           </button>
@@ -424,7 +431,9 @@ export function JobList() {
                         class="ghost ghost--sm ghost--icon tip"
                         data-tip="用相同文件与选项重新打印"
                         aria-label="重新打印"
-                        onClick={() => handleReprint(job)}
+                        onClick={() => {
+                          handleReprint(job)
+                        }}
                       >
                         <RedoIcon size={14} />
                       </button>

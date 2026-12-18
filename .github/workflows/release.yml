@@ -1,93 +1,335 @@
 name: Release
 
-# 上游模式：tag 推送先复用同一份 CI 定义（workflow_call -> ./.github/workflows/ci.yml），
-# 复用通过后才进入本文件的构建/发布步骤。
-#
-#   push tag -> CI（上游，lint / check / smoke / audit / image / compose 全过）
-#            -> publish（本文件：构建推送镜像 + 创建 GitHub Release）
-#
-# 好处：发布走的镜像与 PR 里被验证过的镜像走同一条 CI 路径，
-# 不会出现「tag 直接绕过检查链就发布」。
-on: # zizmor: ignore[concurrency-limits] tag 事件低频，workflow 级并发足够
+# Tag-driven releases only (AGENTS.md §5): pushing a `v*` tag is the single
+# release trigger. The tag must name Cargo.toml's version, carry a dated
+# CHANGELOG section with prose, sit on main, and pass the deterministic gates
+# and dependency policy before anything is built. A draft release is created
+# first; the GHCR image, SBOM and build attestations are attached while it is
+# still a draft, and only the final `publish` job makes it public. A failed
+# image or attestation leaves a draft, never a partial public release.
+
+on:
   push:
-    tags:
-      - "v*"
+    tags: ["v*"]
 
 permissions:
   contents: read
 
-jobs:
-  # 复用 CI（上游）：所有作业必须全部成功才继续。
-  ci:
-    name: CI (upstream)
-    uses: ./.github/workflows/ci.yml # zizmor: ignore[self-repository] actionlint 要求 ./-前缀，$/ 语法会被判非法
-    permissions:
-      contents: read
-      checks: write  # 让上游 CI 的 audit 作业发布 Check
+# A release is a deliberate, single act: two tag pushes (or a re-push while a
+# release is still running) must not race on the GitHub Release, its assets or
+# the GHCR `latest` tag.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
-  publish:
-    name: Build and push container image (ghcr.io)
-    needs: ci
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write  # 创建 GitHub Release 页面
-      packages: write  # 推送 ghcr.io 镜像
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  plan:
+    name: plan image target
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      platform: ${{ steps.plan.outputs.platform }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Plan the release image target
+        id: plan
+        run: |
+          set -euo pipefail
+          targets="$(jq -c '[.[] | select(.release == true)]' .github/targets.json)"
+          count="$(jq 'length' <<<"$targets")"
+          if [ "$count" -ne 1 ]; then
+            echo "::error::.github/targets.json must define exactly one release target (found $count)"
+            exit 1
+          fi
+          platform="$(jq -r '.[0].platform' <<<"$targets")"
+          if [ -z "$platform" ] || [ "$platform" = "null" ]; then
+            echo "::error::the release target in .github/targets.json has no platform"
+            exit 1
+          fi
+          echo "platform=$platform" >> "$GITHUB_OUTPUT"
+          echo "planned release image target: $platform"
+
+  check:
+    name: release checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          persist-credentials: false
-      - name: Lowercase repository name for GHCR
-        id: repo
-        env:
-          REPOSITORY: ${{ github.repository }}
-        run: echo "repository=$(printf '%s' "$REPOSITORY" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
-      - name: Log in to GitHub Container Registry
-        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4
+          fetch-depth: 0
+
+      - uses: ./.github/actions/rust-setup
         with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Build and push image
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+          components: clippy,rustfmt
+          tools: cargo-machete,cargo-audit,cargo-deny
+          install-just: "true"
+
+      - name: Verify the tag commit is on main
+        run: |
+          set -euo pipefail
+          git fetch origin main
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::$GITHUB_REF_NAME points at a commit that is not on main"
+            exit 1
+          fi
+          echo "ok: $GITHUB_REF_NAME is on main"
+
+      - name: Verify version matches Cargo.toml
+        run: |
+          set -euo pipefail
+          CARGO_VERSION=$(grep '^version = ' Cargo.toml | head -1 | sed 's/.*"\(.*\)".*/\1/')
+          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          if [ "$CARGO_VERSION" != "$TAG_VERSION" ]; then
+            echo "::error::Mismatch: Cargo.toml version=$CARGO_VERSION, tag=$TAG_VERSION"
+            exit 1
+          fi
+          echo "ok: tag $GITHUB_REF_NAME matches Cargo.toml version $CARGO_VERSION"
+
+      - name: Verify CHANGELOG section (single source of release notes)
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          # The same invariants githooks/pre-tag enforces locally: exactly one
+          # dated `## [x.y.z] - YYYY-MM-DD` heading, a body that contains prose,
+          # and an empty `## [Unreleased]`. A laxer check here would let a
+          # hookless tag push ship an undated section, or publish a stray empty
+          # duplicate that the extractor picks first.
+          SECTIONS="$(grep -cE "^## \\[$VERSION\\] - [0-9]{4}-[0-9]{2}-[0-9]{2}$" CHANGELOG.md || true)"
+          if [ "$SECTIONS" -ne 1 ]; then
+            echo "::error::CHANGELOG.md needs exactly one dated '## [$VERSION] - YYYY-MM-DD' section (found $SECTIONS)."
+            exit 1
+          fi
+          awk -v ver="$VERSION" '
+            $0 ~ "^## \\[" ver "\\] - [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$" {insec=1; next}
+            insec && /^## / {exit}
+            insec {print}
+          ' CHANGELOG.md > release-notes.md
+          if ! grep -qE '^[^#[:space:]]' release-notes.md; then
+            echo "::error::The '## [$VERSION]' section has no prose (headings only)."
+            exit 1
+          fi
+          if awk '/^## \[Unreleased\]/{f=1;next} f&&/^## /{exit} f{print}' CHANGELOG.md \
+              | grep -qE '^[^[:space:]]'; then
+            echo "::error::'## [Unreleased]' still has content; move it into the dated section before tagging."
+            exit 1
+          fi
+          echo "ok: one dated section with prose; [Unreleased] is empty"
+
+      - name: Verify Cargo.lock is in sync
+        run: cargo metadata --locked --format-version 1 > /dev/null
+
+      - uses: ./.github/actions/rust-gates
         with:
-          context: .
-          file: Containerfile
-          push: true
-          build-args: APT_REFRESH=${{ github.run_id }}
-          tags: |
-            ghcr.io/${{ steps.repo.outputs.repository }}:latest
-            ghcr.io/${{ steps.repo.outputs.repository }}:${{ github.ref_name }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-      # GitHub Release 与镜像同源缺失过（v0.3.10 只有 tag + 镜像、没有 Release
-      # 页面），因此推 tag 即用 docs/releases/<tag>.md 自动建 Release；已发布的
-      # 不重复创建。草稿不能被当成“已发布”跳过：v0.3.13 的草稿就是这样一直
-      # 不公开。草稿存在时先刷新仓库里的 notes，再显式发布。
-      - name: Create or publish GitHub Release
+          verify: "true"
+          deps: "true"
+
+  create-release:
+    name: create draft release
+    needs: [check, plan]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Release notes are extracted from CHANGELOG.md (Keep a Changelog format).
+      # The check job above has already proved the section is unique, dated and
+      # has prose; the extraction repeats the same date-aware matcher so the
+      # notes cannot come from a different section shape.
+      - name: Create draft release with notes extracted from CHANGELOG.md
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.ref_name }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          notes="docs/releases/${TAG}.md"
-          state="$(gh release view "$TAG" --json isDraft --jq '.isDraft' 2>/dev/null || true)"
-          case "$state" in
-            true)
-              echo "Release for $TAG exists as a draft; refreshing notes and publishing"
-              if [ -f "$notes" ]; then
-                gh release edit "$TAG" --title "$TAG" --notes-file "$notes"
-              fi
-              gh release edit "$TAG" --draft=false
-              ;;
-            false)
-              echo "Release for $TAG is already published; nothing to do"
-              ;;
-            *)
-              if [ -f "$notes" ]; then
-                gh release create "$TAG" --title "$TAG" --notes-file "$notes"
-              else
-                gh release create "$TAG" --title "$TAG" --generate-notes
-              fi
-              ;;
+          set -euo pipefail
+          TAG="$GITHUB_REF_NAME"
+          VERSION="${TAG#v}"
+          awk -v ver="$VERSION" '
+            $0 ~ "^## \\[" ver "\\] - [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$" {insec=1; next}
+            insec && /^## / {exit}
+            insec {print}
+          ' CHANGELOG.md > release-notes.md
+          if [ ! -s release-notes.md ]; then
+            echo "::error::CHANGELOG.md has no dated '## [$VERSION] - YYYY-MM-DD' section. Add it before tagging."
+            exit 1
+          fi
+          # A prerelease must not become GitHub's "Latest" release. The
+          # `publish` job sets the latest marker after the draft is complete;
+          # drafts themselves are never marked latest.
+          prerelease=false
+          case "$TAG" in
+            *-*) prerelease=true ;;
           esac
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            is_draft="$(gh release view "$TAG" --json isDraft --jq .isDraft)"
+            if [ "$is_draft" != "true" ]; then
+              echo "::error::release $TAG is already published; refusing to mutate it"
+              exit 1
+            fi
+            gh release edit "$TAG" --title "$TAG" --notes-file release-notes.md \
+              --prerelease="$prerelease" --verify-tag
+          else
+            gh release create "$TAG" --title "$TAG" --notes-file release-notes.md \
+              --draft --prerelease="$prerelease" --verify-tag
+          fi
+
+  sbom:
+    name: generate SBOM
+    needs: create-release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: ./.github/actions/rust-setup
+
+      - name: Install cargo-cyclonedx
+        run: cargo install cargo-cyclonedx --locked
+
+      - name: Generate CycloneDX SBOM
+        run: cargo cyclonedx --format json --override-filename sbom.cdx --spec-version 1.6
+
+      - name: Upload SBOM to the draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release upload "$GITHUB_REF_NAME" sbom.cdx.json --clobber
+
+  image:
+    name: publish GHCR image
+    needs: [create-release, plan]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: write
+      packages: write
+    outputs:
+      repo: ${{ steps.push.outputs.repo }}
+      digest: ${{ steps.push.outputs.digest }}
+    env:
+      APT_REFRESH: ${{ github.run_id }}
+      SOURCE_URL: https://github.com/${{ github.repository }}
+      PLATFORM: ${{ needs.plan.outputs.platform }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: ./.github/actions/rust-setup
+        with:
+          install-just: "true"
+
+      - name: Build and smoke-test the runtime image
+        uses: ./.github/actions/rust-gates
+        with:
+          image: "true"
+
+      - name: Scan the runtime image before publishing
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: just-print:smoke
+          format: table
+          exit-code: "1"
+          ignore-unfixed: true
+          severity: HIGH,CRITICAL
+          scanners: vuln
+
+      - name: Push the image and record its digest
+        id: push
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          repo="ghcr.io/$(echo "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')"
+          image="$repo:$GITHUB_REF_NAME"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker tag just-print:smoke "$image"
+          docker push "$image"
+          if [[ "$GITHUB_REF_NAME" != *-* ]]; then
+            docker tag "$image" "$repo:latest"
+            docker push "$repo:latest"
+          else
+            echo "prerelease: GHCR latest tag left unchanged"
+          fi
+          digest="$(docker inspect --format='{{index .RepoDigests 0}}' "$image")"
+          digest="${digest#*@}"
+          printf '%s@%s\n' "$repo" "$digest" > image-digest.txt
+          gh release upload "$GITHUB_REF_NAME" image-digest.txt --clobber
+          echo "repo=$repo" >> "$GITHUB_OUTPUT"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "pushed $repo@$digest"
+
+  attest:
+    name: attest release artifacts
+    needs: [image, sbom]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+      packages: write
+    steps:
+      - name: Download release assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3 4 5; do
+            rm -rf dist
+            mkdir -p dist
+            if gh release download "$GITHUB_REF_NAME" --dir dist; then
+              break
+            fi
+            echo "release download attempt $attempt failed; retrying" >&2
+            sleep 5
+          done
+          test -f dist/sbom.cdx.json
+          test -f dist/image-digest.txt
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ needs.image.outputs.repo }}
+          subject-digest: ${{ needs.image.outputs.digest }}
+          push-to-registry: true
+
+  publish:
+    name: publish release
+    needs: [create-release, image, sbom, attest]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    environment:
+      name: release
+      url: https://github.com/${{ github.repository }}/releases/tag/${{ github.ref_name }}
+    steps:
+      - name: Publish the draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          TAG="$GITHUB_REF_NAME"
+          is_draft="$(gh release view "$TAG" --json isDraft --jq .isDraft)"
+          if [ "$is_draft" != "true" ]; then
+            echo "release $TAG is already published; nothing to do"
+            exit 0
+          fi
+          prerelease=false
+          latest=true
+          case "$TAG" in
+            *-*) prerelease=true; latest=false ;;
+          esac
+          gh release edit "$TAG" --draft=false --prerelease="$prerelease" --latest="$latest" --verify-tag
+          echo "published $TAG (prerelease=$prerelease, latest=$latest)"

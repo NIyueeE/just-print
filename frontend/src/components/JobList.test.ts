@@ -29,11 +29,11 @@ describe('短任务 id', () => {
 
 describe('任务终态补查', () => {
   it('updates to the fresh state and maps CUPS cleanup to unknown', async () => {
-    const lookup = vi.fn(async (id: string) => {
+    const lookup = vi.fn((id: string) => {
       if (id === 'gone') {
-        throw new ApiError(404, 'not_found', '任务不存在')
+        return Promise.reject(new ApiError(404, 'not_found', '任务不存在'))
       }
-      return { ...job(id), status: 'completed' as const }
+      return Promise.resolve({ ...job(id), status: 'completed' as const })
     })
 
     const refreshed = await refreshPendingJobs([job('done'), job('gone')], neverAborted, lookup)
@@ -41,15 +41,13 @@ describe('任务终态补查', () => {
       ['done', 'completed'],
       ['gone', null],
     ])
-    expect(refreshed[1].file_id).toBe('file-1')
+    expect(refreshed[1]?.file_id).toBe('file-1')
   })
 
   it('propagates transient errors so the polling layer can back off and retry', async () => {
     const failure = new ApiError(503, 'service_unavailable', 'CUPS 不可用')
     await expect(
-      refreshPendingJobs([job('active')], neverAborted, async () => {
-        throw failure
-      }),
+      refreshPendingJobs([job('active')], neverAborted, () => Promise.reject(failure)),
     ).rejects.toBe(failure)
   })
 

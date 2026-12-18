@@ -54,14 +54,18 @@ export function App() {
         dispatch({ type: 'formats/error', message: errorMessage(error) })
       },
     )
-    return () => controller.abort()
+    return () => {
+      controller.abort()
+    }
   }, [token, formats, dispatch, authGuard])
 
   if (token === '') {
     return (
       <TokenGate
         message={authMessage}
-        onValid={(value) => dispatch({ type: 'auth/validated', token: value })}
+        onValid={(value) => {
+          dispatch({ type: 'auth/validated', token: value })
+        }}
       />
     )
   }
@@ -144,14 +148,16 @@ export function App() {
             void submit(confirmation)
           }
         }}
-        onCancel={() => dispatch({ type: 'print/cancel-confirm' })}
+        onCancel={() => {
+          dispatch({ type: 'print/cancel-confirm' })
+        }}
       >
         {confirmation !== null ? (
           <dl class="confirm-summary">
             {confirmation.items.length === 1 ? (
               <div class="confirm-summary__row">
                 <dt>文件</dt>
-                <dd>{confirmation.items[0].fileName}</dd>
+                <dd>{confirmation.items[0]?.fileName}</dd>
               </div>
             ) : (
               <div class="confirm-summary__row">

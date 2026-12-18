@@ -89,6 +89,7 @@ export function usePolling(
         failuresRef.current = 0
         schedule(intervalMs)
       } catch (error) {
+        // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- disposed is flipped by the effect cleanup
         if (disposed || controller.signal.aborted) {
           return
         }

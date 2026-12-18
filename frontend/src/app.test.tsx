@@ -10,22 +10,28 @@ function json(body: unknown, status = 200): Response {
   })
 }
 
+function requestUrl(input: RequestInfo | URL): string {
+  if (typeof input === 'string') return input
+  if (input instanceof URL) return input.href
+  return input.url
+}
+
 beforeEach(() => {
   sessionStorage.setItem('just_print_token', 'test-token')
   vi.stubGlobal(
     'fetch',
-    vi.fn(async (input: RequestInfo | URL) => {
-      const url = String(input)
+    vi.fn((input: RequestInfo | URL) => {
+      const url = requestUrl(input)
       if (url.startsWith('/api/formats')) {
-        return json({ extensions: ['pdf', 'docx'], max_upload_bytes: 1024 })
+        return Promise.resolve(json({ extensions: ['pdf', 'docx'], max_upload_bytes: 1024 }))
       }
       if (url.startsWith('/api/printers')) {
-        return json({ printers: [] })
+        return Promise.resolve(json({ printers: [] }))
       }
       if (url.startsWith('/api/jobs')) {
-        return json({ jobs: [] })
+        return Promise.resolve(json({ jobs: [] }))
       }
-      return new Response('', { status: 404 })
+      return Promise.resolve(new Response('', { status: 404 }))
     }),
   )
 })

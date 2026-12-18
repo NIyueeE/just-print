@@ -1,55 +1,52 @@
-[private]
+# Task runner for just-print.
+# `just` (no arguments) lists all recipes.
+
 default:
     @just --list
 
-# 以环境变量/配置文件为变量源的复合配方
-set unstable := true
-set dotenv-load := true
+# One-time setup per clone: activate git hooks + install missing Rust check tools.
+# Bun and just are prerequisites and are installed separately.
+setup:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd "$(git rev-parse --show-toplevel)"
+    git config core.hooksPath githooks
+    echo "hooksPath -> githooks"
+    for tool in cargo-machete cargo-audit cargo-outdated cargo-deny; do
+        if command -v "$tool" >/dev/null 2>&1; then
+            echo "ok:      $tool"
+        else
+            echo "install: $tool"
+            cargo install "$tool" --locked
+        fi
+    done
+    if ! command -v bun >/dev/null 2>&1; then
+        echo "warning: bun is required for the frontend checks (https://bun.sh)" >&2
+    fi
+    echo "setup complete"
 
-# ---------------------------------------------------------------- 环境探测
-#
-# 门禁脚本用 PROBE 标记「工具缺失 vs 检查失败」：可选工具缺失时打印 SKIP，
-# 默认（strict，即 CI）时缺失会失败。本地默认宽松（PROBE 未设置）。
+# Auto-fix Rust formatting.
+fmt:
+    cargo fmt --all
 
-_require_vars := `
-if [ "${PROBE:-}" = "strict" ]; then
-  :
-else
-  export PROBE=skip
-fi
-`
+# Run Rust tests (cargo-nextest when installed, otherwise cargo test).
+test:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd "$(git rev-parse --show-toplevel)"
+    if command -v cargo-nextest >/dev/null 2>&1; then
+        cargo nextest run
+    else
+        cargo test
+    fi
 
-# ---------------------------------------------------------------- 分层门禁
-#
-#   gate-light  轻门：跑得起、不进 cargo 重编译。本地 pre-commit 钩子用它，
-#                目标是「快的检查留在本地」，几十秒内给出反馈。
-#   gate-heavy  重门：完整 check（fmt/clippy/test/build + smoke 冒烟脚本）。
-#                本地 pre-push 钩子与 CI 的 check / smoke 作业都用它。
-#
-# 两者都不依赖 Docker 守护进程：冒烟脚本用 rootless podman 跑容器，
-# docker 环境等价可用（见 scripts/gate-heavy.sh）。
-
-# 轻门（pre-commit）：静态/快速检查，含 CI 配置自身的 lint。
-gate-light:
-    {{ _require_vars }}
-    scripts/gate-light.sh
-
-# 重门（pre-push / CI）：完整后端+前端+入口检查 + 真实容器冒烟。
-gate-heavy:
-    {{ _require_vars }}
-    scripts/gate-heavy.sh
-
-# ---------------------------------------------------------------- 检查链
-#
-# CI 与本地钩子调用的是这些「可组合」目标，避免工作流里再写一遍命令。
-
-# 后端完整检查链：格式、静态检查、测试
+# Backend deterministic checks (format, strict lints, tests).
 backend:
     cargo fmt --all -- --check
     cargo clippy --all-targets --all-features -- -D warnings
-    cargo test --all-features
+    cargo test --locked --all-features
 
-# 前端完整检查链：依赖校验、类型检查、lint、格式、测试、生产构建
+# Frontend checks shared by local development and CI.
 frontend:
     cd frontend && bun install --frozen-lockfile
     cd frontend && bun run typecheck
@@ -58,48 +55,59 @@ frontend:
     cd frontend && bun run test:run
     cd frontend && bun run build
 
-# 入口脚本语法检查 + PPD 匹配/选项解析的纯逻辑测试
+# Entrypoint syntax check and pure-logic tests (no container needed).
 shell:
     sh -n container/entrypoint.sh
     sh container/entrypoint.test.sh
 
-# 完整检查链（CI 的 check 作业用它）
-check: backend frontend shell
+# Deterministic gates for CI and release preflight: no Git context, no network audit.
+verify: backend frontend shell
+    githooks/check-docs
 
-# 提交信息约定校验
-commit-msg:
-    {{ _require_vars }}
-    scripts/check-commit-msg.sh
+# Build the release profile (LTO/panic=abort/strip are exercised here).
+build-release:
+    cargo build --release --locked
 
-# ---------------------------------------------------------------- 依赖与镜像
-#
-# 依赖审计只做 Rust 与前端 npm 的 advisory 门禁；license、lockfile/去重与
-# 镜像漏洞扫描分别由 CI 的审计/镜像作业负责（前端 npm 审计已同步进 CI）。
+# Build the full runtime image, then run the end-to-end container smoke test.
+# IMAGE and SOURCE_URL are forwarded to scripts/smoke.sh.
+image:
+    scripts/smoke.sh
 
-# 依赖安全审计（需要 cargo-audit 与 bun）
-# 注：cargo-audit 新版（0.22+）使用默认子命令；旧写法
-# `audit advisories licenses` 会直接报 "unrecognized subcommand"。
-audit:
-    {{ _require_vars }}
-    cargo audit --deny warnings
+# Dependency policy: unused deps, advisories, licenses and frontend advisories.
+deps:
+    cargo machete
+    cargo audit
+    cargo deny check
     cd frontend && bun audit --audit-level=high
 
-# 构建容器镜像（自动选择 podman 或 docker）
-container:
-    @if command -v podman >/dev/null 2>&1; then podman build --format docker -f Containerfile -t ghcr.io/niyueee/just-print:local .; elif command -v docker >/dev/null 2>&1; then docker build -f Containerfile -t ghcr.io/niyueee/just-print:local .; else echo "error: podman or docker is required" >&2; exit 1; fi
+# Advisory-only freshness check; not part of the blocking chain.
+freshness:
+    cargo outdated --root-deps-only
 
-# ---------------------------------------------------------------- 钩子管理
-#
-# hooksPath 用 git config --local 写入（本仓库独有，--global 是给「所有仓库都
-# 用同一套钩子」用的）。执行过一次后，提交前跑轻门、推送前跑重门。
-# CI 不依赖这些钩子，本地与 CI 的对齐由 gate-light/gate-heavy 保证。
+# Run only the release review (githooks/pre-tag) without creating a tag.
+tag-check:
+    githooks/pre-tag
 
-# 启用本地 git 钩子（首次克隆后执行一次）
-init-hooks:
-    git config --local core.hooksPath .githooks
-    @echo "hooks enabled (core.hooksPath=.githooks): pre-commit -> just gate-light, pre-push -> just gate-heavy"
+# Release review + create the local annotated v* tag for Cargo.toml's version.
+# Pushing the tag is the deliberate release act — the review fires again inside
+# pre-push; see AGENTS.md §5 and docs/release.md.
+tag:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd "$(git rev-parse --show-toplevel)"
+    version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)
+    githooks/pre-tag --tag "v${version}"
+    git tag -a "v${version}" -m "v${version}"
+    echo "tagged v${version} — push it deliberately: git push origin v${version}"
 
-# 卸载本地 git 钩子
-remove-hooks:
-    git config --local --unset core.hooksPath 2>/dev/null || true
-    @echo "hooks disabled"
+# Self-test the docs-alignment gate: a broken mirror must fail.
+docs-gate-selfcheck:
+    tests/check-docs.sh
+
+# Run the full local check chain (pre-commit + pre-push hooks).
+check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd "$(git rev-parse --show-toplevel)"
+    githooks/pre-commit
+    githooks/pre-push

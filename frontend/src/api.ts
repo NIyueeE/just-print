@@ -278,7 +278,7 @@ export function parseErrorPayload(
   try {
     const parsed: unknown = JSON.parse(body)
     if (typeof parsed === 'object' && parsed !== null && 'error' in parsed) {
-      const envelope = (parsed as { error: unknown }).error
+      const envelope = parsed.error
       if (typeof envelope === 'object' && envelope !== null) {
         const rawCode = (envelope as { code?: unknown }).code
         const rawMessage = (envelope as { message?: unknown }).message
@@ -369,7 +369,9 @@ function createLinkedAbort(timeoutMs: number, external?: AbortSignal): LinkedAbo
   let timedOut = false
   let timer: number | undefined
 
-  const forwardAbort = (): void => controller.abort()
+  const forwardAbort = (): void => {
+    controller.abort()
+  }
   if (external) {
     if (external.aborted) {
       controller.abort()
@@ -447,6 +449,8 @@ interface RequestOptions {
   accept?: string
 }
 
+// Generic response wrapper: the call site supplies the contract type.
+// eslint-disable-next-line @typescript-eslint/no-unnecessary-type-parameters -- generic response wrapper
 async function requestJson<T>(
   path: string,
   options: RequestOptions = {},
@@ -539,11 +543,13 @@ export function uploadFile(file: File, options: UploadOptions = {}): Promise<Upl
     form.append('file', file, file.name)
     let settled = false
 
-    const onAbort = (): void => xhr.abort()
+    const onAbort = (): void => {
+      xhr.abort()
+    }
     const cleanup = (): void => {
       options.signal?.removeEventListener('abort', onAbort)
     }
-    const fail = (error: unknown): void => {
+    const fail = (error: Error): void => {
       if (settled) return
       settled = true
       cleanup()
@@ -593,9 +599,15 @@ export function uploadFile(file: File, options: UploadOptions = {}): Promise<Upl
         fail(new ApiError(xhr.status, 'internal', '服务器返回了无法解析的响应'))
       }
     }
-    xhr.onerror = (): void => fail(new ApiError(0, 'network', fallbackMessage('network', 0)))
-    xhr.ontimeout = (): void => fail(new ApiError(0, 'timeout', fallbackMessage('timeout', 0)))
-    xhr.onabort = (): void => fail(createAbortError())
+    xhr.onerror = (): void => {
+      fail(new ApiError(0, 'network', fallbackMessage('network', 0)))
+    }
+    xhr.ontimeout = (): void => {
+      fail(new ApiError(0, 'timeout', fallbackMessage('timeout', 0)))
+    }
+    xhr.onabort = (): void => {
+      fail(createAbortError())
+    }
 
     if (options.signal) {
       if (options.signal.aborted) {
@@ -631,7 +643,10 @@ export async function fetchPreview(fileId: string, signal?: AbortSignal): Promis
 }
 
 export async function deleteFile(fileId: string, signal?: AbortSignal): Promise<void> {
-  await requestJson<void>(`/api/files/${encodeURIComponent(fileId)}`, { method: 'DELETE', signal })
+  await requestJson<undefined>(`/api/files/${encodeURIComponent(fileId)}`, {
+    method: 'DELETE',
+    signal,
+  })
 }
 
 /** 提交打印。`idempotencyKey` 由调用方按“同一逻辑打印尝试”复用。 */
@@ -676,5 +691,8 @@ export async function getJob(jobId: string, signal?: AbortSignal): Promise<JobVi
 }
 
 export async function cancelJob(jobId: string, signal?: AbortSignal): Promise<void> {
-  await requestJson<void>(`/api/jobs/${encodeURIComponent(jobId)}`, { method: 'DELETE', signal })
+  await requestJson<undefined>(`/api/jobs/${encodeURIComponent(jobId)}`, {
+    method: 'DELETE',
+    signal,
+  })
 }

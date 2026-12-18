@@ -25,9 +25,12 @@ for arg in "$@"; do
   esac
 done
 
-IMAGE="${SMOKE_IMAGE:-just-print:smoke}"
+IMAGE="${SMOKE_IMAGE:-${IMAGE:-just-print:smoke}}"
 TOKEN="${JUST_PRINT_TOKEN:-ci-smoke-test}"
 PORT="${SMOKE_PORT:-18080}"
+APT_REFRESH="${APT_REFRESH:-local}"
+SOURCE_URL="${SOURCE_URL:-}"
+PLATFORM="${PLATFORM:-}"
 
 # 运行时：优先 docker（GitHub runner 原生），其次 podman；都不可用则跳过。
 if command -v docker >/dev/null 2>&1; then
@@ -41,10 +44,25 @@ fi
 
 if [ "$skip_build" -eq 0 ]; then
   echo "==> building image with $runtime"
+  build_image() {
+    engine="$1"
+    shift
+    if [ -n "$PLATFORM" ]; then
+      "$engine" build --platform "$PLATFORM" "$@"
+    else
+      "$engine" build "$@"
+    fi
+  }
   if [ "$runtime" = docker ]; then
-    docker build -f Containerfile -t "$IMAGE" .
+    build_image docker \
+      --build-arg "APT_REFRESH=$APT_REFRESH" \
+      --build-arg "SOURCE_URL=$SOURCE_URL" \
+      -f Containerfile -t "$IMAGE" .
   else
-    podman build --format docker -f Containerfile -t "$IMAGE" .
+    build_image podman --format docker \
+      --build-arg "APT_REFRESH=$APT_REFRESH" \
+      --build-arg "SOURCE_URL=$SOURCE_URL" \
+      -f Containerfile -t "$IMAGE" .
   fi
 fi
 

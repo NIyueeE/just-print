@@ -106,6 +106,7 @@ function updateUpload(
     changed = changed || next !== item
     return next
   })
+  // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition -- changed is flipped inside the map callback
   return changed ? { ...state, uploads: { ...state.uploads, items } } : state
 }
 
@@ -322,7 +323,7 @@ export function deriveJobCounts(views: readonly JobView[]): JobCounts {
 export type StepState = 'done' | 'active' | 'todo'
 
 /** 上传 → 打印 → 任务状态 的步骤状态，完全由全局状态派生。 */
-export function deriveSteps(state: AppState): StepState[] {
+export function deriveSteps(state: AppState): [StepState, StepState, StepState] {
   const hasReady = state.uploads.items.some((item) => item.result !== null)
   const uploading = state.uploads.items.some(
     (item) => item.phase === 'uploading' || item.phase === 'converting' || item.phase === 'queued',

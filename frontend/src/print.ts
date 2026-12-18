@@ -135,8 +135,9 @@ interface FailedItem {
 }
 
 function failureSummary(pending: PendingPrint, failures: FailedItem[]): string {
-  if (pending.items.length === 1 && failures.length === 1) {
-    return friendlyPrintError(failures[0].error)
+  const firstFailure = failures[0]
+  if (pending.items.length === 1 && failures.length === 1 && firstFailure !== undefined) {
+    return friendlyPrintError(firstFailure.error)
   }
   const succeeded = pending.items.length - failures.length
   const details = failures
@@ -179,7 +180,12 @@ export function usePrintSubmission(): PrintSubmission {
     }
   }, [cancel, state.token])
 
-  useEffect(() => () => cancel(), [cancel])
+  useEffect(
+    () => () => {
+      cancel()
+    },
+    [cancel],
+  )
 
   const submit = useCallback(
     async (pending: PendingPrint): Promise<void> => {

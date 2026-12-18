@@ -87,8 +87,9 @@ export function ConfirmDialog({
       node === null ? [] : Array.from(node.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR))
 
     const initial = focusable()
-    if (initial.length > 0) {
-      initial[0].focus()
+    const firstInitial = initial[0]
+    if (firstInitial !== undefined) {
+      firstInitial.focus()
     } else {
       node?.focus()
     }
@@ -112,6 +113,11 @@ export function ConfirmDialog({
       }
       const first = items[0]
       const last = items[items.length - 1]
+      if (first === undefined || last === undefined) {
+        event.preventDefault()
+        node?.focus()
+        return
+      }
       const active = document.activeElement
       const inside = node !== null && active instanceof Node && node.contains(active)
       if (event.shiftKey && (active === first || !inside)) {

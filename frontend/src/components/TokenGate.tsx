@@ -72,7 +72,13 @@ export function TokenGate({ message = null, onValid }: TokenGateProps) {
 
   return (
     <div class="token-gate">
-      <form class="token-gate__card card" onSubmit={handleSubmit} aria-busy={busy}>
+      <form
+        class="token-gate__card card"
+        onSubmit={(event) => {
+          void handleSubmit(event)
+        }}
+        aria-busy={busy}
+      >
         <div class="token-gate__logo">
           <LogoMark size={76} />
         </div>
@@ -110,7 +116,9 @@ export function TokenGate({ message = null, onValid }: TokenGateProps) {
           <button
             type="button"
             class="token-gate__eye"
-            onClick={() => setShow((visible) => !visible)}
+            onClick={() => {
+              setShow((visible) => !visible)
+            }}
             aria-label={show ? '隐藏令牌' : '显示令牌'}
             title={show ? '隐藏令牌' : '显示令牌'}
           >

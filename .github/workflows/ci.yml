@@ -1,204 +1,214 @@
 name: CI
 
-# 上游（reusable）工作流：PR 与 release.yml 都复用这一定义。
-#
-# 本地 git 钩子（.githooks/）与这里的门禁共用同一套入口脚本：
-#   - just gate-light -> scripts/gate-light.sh   （本地 pre-commit 与 lint 作业）
-#   - just gate-heavy -> scripts/gate-heavy.sh   （本地 pre-push  与 check 作业）
-#   - scripts/smoke.sh                          （本地重门与 smoke 作业）
-# 所以「本地过重门」≈「CI 过 check + smoke」，不会两边漂移。
-#
-# 触发方式：
-#   - pull_request / push main：直接跑（下方 on.push / on.pull_request）
-#   - release.yml：uses: ./.github/workflows/ci.yml（workflow_call）
+# Every PR and every push to main is classified by githooks/docs-only, the
+# same script the local hooks use. The Rust chain is context-free (`just
+# verify` / `just deps` / `just build-release`), so CI does not inherit the
+# hooks' staged-diff or stdin assumptions. The diff secret scan is a CI step
+# of its own. All paths report through one always-present `full check chain`
+# gate, so branch protection has a required context even for docs-only changes.
+
 on:
   push:
     branches: [main]
   pull_request:
-  workflow_call:
-  workflow_dispatch:
+
+concurrency:
+  # On main, every commit gets its own group so a faster merge cannot cancel an
+  # earlier run's diagnosis; elsewhere one group per ref is enough.
+  group: ${{ github.ref == 'refs/heads/main' && format('ci-main-{0}', github.sha) || format('ci-{0}', github.ref) }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
 env:
   CARGO_TERM_COLOR: always
-  # 门禁工具版本：hadolint 固定在具体版本，避免「latest 漂移」让本地通过而
-  # CI 上报新规则（DL3025 就是这么红的）。本地对齐方式见 docs/development.md。
-  HADOLINT_VERSION: v2.15.1
 
 jobs:
-  # ------------------------------------------------------------ 轻门作业
-  # 与本地 pre-commit 的 just gate-light 完全等价（严格模式）。
-  lint:
-    name: Lint (gate-light)
-    runs-on: ubuntu-latest
+  changes:
+    name: classify change set
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      docs_only: ${{ steps.classify.outputs.docs_only }}
+      range: ${{ steps.classify.outputs.range }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      # Full history: the classifier diffs the pushed/base commit against HEAD.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable # zizmor: ignore[superfluous-actions] action 装 rustup 组件比内联脚本更可复现
-        with:
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
-        with:
-          just-version: "1.59.0"
-      - name: Install light-gate tools (typos, actionlint, hadolint, zizmor)
+          fetch-depth: 0
+
+      - name: Classify with githooks/docs-only
+        id: classify
         env:
-          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           set -euo pipefail
-          # 各工具用固定 release 版本安装，与 docs/development.md 记录的一致。
-          # typos / actionlint / hadolint 是静态二进制，直接落在 /usr/local/bin。
-          # typos 与 actionlint 跟随 latest（纯字符串/静态检查，新版只增规则）；
-          # hadolint 固定在 HADOLINT_VERSION：它曾因「latest 漂移」在本地通过、
-          # CI 上报新规则（DL3025）而红——门禁的输入必须可复现。
-          # 本地对齐：见 docs/development.md 的门禁工具版本表。
-          tyver="$(curl -fsSL https://api.github.com/repos/crate-ci/typos/releases/latest | jq -r .tag_name)"
-          curl -fsSL "https://github.com/crate-ci/typos/releases/download/${tyver}/typos-${tyver}-x86_64-unknown-linux-musl.tar.gz" \
-            | tar -xz -C /usr/local/bin ./typos
-          alver="$(curl -fsSL https://api.github.com/repos/rhysd/actionlint/releases/latest | jq -r .tag_name)"
-          curl -fsSL "https://github.com/rhysd/actionlint/releases/download/${alver}/actionlint_${alver#v}_linux_amd64.tar.gz" \
-            | tar -xz -C /usr/local/bin actionlint
-          curl -fsSL "https://github.com/hadolint/hadolint/releases/download/${HADOLINT_VERSION}/hadolint-Linux-x86_64" \
-            -o /usr/local/bin/hadolint
-          chmod +x /usr/local/bin/hadolint
-          hadolint --version
-          # zizmor：GitHub Actions 安全审计，pip 安装到用户目录。
-          python3 -m pip install --user zizmor
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-      - name: Run light gate (strict)
+          zeros="0000000000000000000000000000000000000000"
+          head="$GITHUB_SHA"
+          if [ -z "${BASE_SHA:-}" ] || [ "$BASE_SHA" = "$zeros" ]; then
+            # A new branch has nothing to diff against: scan the whole commit.
+            base="4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+          else
+            base="$BASE_SHA"
+          fi
+          range="$base..$head"
+          echo "range=$range" >> "$GITHUB_OUTPUT"
+          changed="$(mktemp)"
+          if ! git diff --name-only "$range" > "$changed"; then
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+            echo "cannot diff $range; running the full chain"
+            exit 0
+          fi
+          if githooks/docs-only < "$changed"; then
+            echo "docs_only=true" >> "$GITHUB_OUTPUT"
+            echo "docs-only change: skipping the Rust chain, running docs and lint"
+          else
+            echo "docs_only=false" >> "$GITHUB_OUTPUT"
+            echo "change touches code: running the full chain"
+          fi
+
+  code:
+    name: rust gates
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      APT_REFRESH: ${{ github.run_id }}
+      SOURCE_URL: https://github.com/${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The secret scan needs the base commit from the classified range.
+          fetch-depth: 0
+
+      - uses: ./.github/actions/rust-setup
+        with:
+          components: clippy,rustfmt
+          tools: cargo-machete,cargo-audit,cargo-deny
+          install-just: "true"
+
+      - name: Secret scan (PR/push diff)
         env:
-          PROBE: strict
-        run: just gate-light
+          RANGE: ${{ needs.changes.outputs.range }}
+        run: githooks/check-secrets "$RANGE"
 
-  # ------------------------------------------------------------ 重门作业
-  # 与本地 pre-push 的 just gate-heavy 等价（去掉冒烟，冒烟独立成作业并行跑）。
-  check:
-    name: Check (gate-heavy build + test)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: ./.github/actions/rust-gates
         with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable # zizmor: ignore[superfluous-actions] action 装 rustup 组件比内联脚本更可复现
-        with:
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4
-        with:
-          just-version: "1.59.0"
-      - name: Run heavy gate (strict, no smoke)
-        env:
-          PROBE: strict
-        run: scripts/gate-heavy.sh --no-smoke
+          verify: "true"
+          build-release: "true"
+          deps: "true"
+          image: "true"
 
-  # ------------------------------------------------------------ 冒烟作业
-  # 真实容器端到端（上传 → 预览 → 打印 → 幂等重放 → 任务取消 → 删除）。
-  # 脚本 scripts/smoke.sh 与本地 just gate-heavy 共用同一份断言。
-  smoke:
-    name: Smoke (gate-heavy image + e2e)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-      - name: Run container smoke test
-        env:
-          PROBE: strict
-        run: scripts/smoke.sh
-
-  # ------------------------------------------------------------ 依赖与镜像安全
-  # 对 Rust advisory、前端 npm advisory 与镜像漏洞做门禁。前端审计此前只存在
-  # 于本地 justfile，CI 实际没有执行；这里补齐，避免依赖公告只在本机可见。
-  audit:
-    name: Dependency audit
-    runs-on: ubuntu-latest
-    # rustsec/audit-check 会把结果发布成 GitHub Check：只要出现一条信息级
-    # 警告（例如某个 crate 被 yank），它就会尝试创建 Check，而默认的
-    # `contents: read` 会让这一步以 "Resource not accessible by integration"
-    # 失败——即使 cargo-audit 报告 0 个漏洞。按该 Action 的文档补上 checks: write。
-    permissions:
-      contents: read
-      checks: write  # 让 audit-check 发布 Check（见上方注释：否则信息级警告会让作业失败）
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-      - uses: rustsec/audit-check@69366f33c96575abad1ee0dba8212993eecbe998 # v2
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-      - name: Frontend dependency audit
-        run: cd frontend && bun audit --audit-level=high
-
-  image:
-    name: Build image
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
-      - name: Build image (validation only)
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
-        with:
-          context: .
-          file: Containerfile
-          push: false
-          load: true
-          tags: just-print:ci
-          # 每次构建换一个值，强制运行阶段重跑 apt-get，别复用旧的系统包层。
-          build-args: APT_REFRESH=${{ github.run_id }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-      - name: Vulnerability scan (image)
+      - name: Scan the runtime image
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
-          image-ref: just-print:ci
+          image-ref: just-print:smoke
           format: table
           exit-code: "1"
           ignore-unfixed: true
           severity: HIGH,CRITICAL
           scanners: vuln
 
-  # ------------------------------------------------------------ 配置校验
-  compose:
-    name: Validate compose example
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-      - name: Validate compose file
+      - name: Validate compose example
         run: docker compose -f examples/compose.yaml config --quiet
 
-  # ------------------------------------------------------------ 门禁总结
-  # PR 分支保护只勾选这一个 required check 即可覆盖全部门禁；
-  # 本地 pre-push 失败对应的就是这里红。
-  gate:
-    name: Gate summary
-    runs-on: ubuntu-latest
-    needs: [lint, check, smoke, audit, image, compose]
-    if: always()
+  docs:
+    name: docs alignment
+    needs: changes
+    if: needs.changes.outputs.docs_only == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
-      - name: Fail if any required gate failed
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Secret scan (docs diff)
         env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
+          RANGE: ${{ needs.changes.outputs.range }}
+        run: githooks/check-secrets "$RANGE"
+
+      # Pure git/grep/sed/awk: no toolchain, seconds to run.
+      - name: Docs alignment (githooks/check-docs)
+        run: githooks/check-docs
+
+  lint:
+    name: workflow and hook lint
+    needs: changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # check-docs self-test tests this checkout.
+          fetch-depth: 0
+
+      - name: Install actionlint
+        env:
+          ACTIONLINT_VERSION: 1.7.12
         run: |
-          echo "gate results: $RESULTS"
-          for r in $RESULTS; do
-            if [ "$r" != "success" ] && [ "$r" != "skipped" ]; then
-              echo "gate: $r" >&2
+          set -euo pipefail
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz" \
+            | tar -xz -C "$HOME/.local/bin" actionlint
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Install shellcheck
+        run: sudo apt-get update && sudo apt-get install -y shellcheck
+
+      - name: actionlint
+        run: actionlint
+
+      - name: shellcheck
+        run: shellcheck -x githooks/* tests/check-docs.sh
+
+      - name: check-docs self-test
+        run: tests/check-docs.sh
+
+  gate:
+    # The single required context: branch protection on main requires
+    # "full check chain", and this job always runs (even when one of the two
+    # paths above is skipped), so a docs-only PR cannot get stuck waiting for
+    # a check that never appears.
+    name: full check chain
+    needs: [changes, code, docs, lint]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require the chain for this change set
+        env:
+          DOCS_ONLY: ${{ needs.changes.outputs.docs_only }}
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          CODE_RESULT: ${{ needs.code.result }}
+          DOCS_RESULT: ${{ needs.docs.result }}
+          LINT_RESULT: ${{ needs.lint.result }}
+        run: |
+          set -euo pipefail
+          if [ "$CHANGES_RESULT" != "success" ]; then
+            echo "::error::the change-set classifier did not succeed ($CHANGES_RESULT)"
+            exit 1
+          fi
+          if [ -z "$DOCS_ONLY" ]; then
+            echo "::error::the change-set classifier produced no docs_only result"
+            exit 1
+          fi
+          if [ "$LINT_RESULT" != "success" ]; then
+            echo "::error::workflow/hook lint did not succeed ($LINT_RESULT)"
+            exit 1
+          fi
+          if [ "$DOCS_ONLY" = "true" ]; then
+            if [ "$DOCS_RESULT" != "success" ]; then
+              echo "::error::docs-only change: the docs alignment gate did not succeed ($DOCS_RESULT)"
               exit 1
             fi
-          done
-          echo "gate: all required checks passed"
+            echo "ok: docs-only change; docs alignment and lint passed"
+          else
+            if [ "$CODE_RESULT" != "success" ]; then
+              echo "::error::code change: the Rust chain did not succeed ($CODE_RESULT)"
+              exit 1
+            fi
+            echo "ok: code change; Rust chain, image scan and lint passed"
+          fi

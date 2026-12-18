@@ -297,9 +297,9 @@ export function PrinterPanel() {
               <span class="field__label">打印机</span>
               <select
                 value={selectedPrinterId}
-                onChange={(event) =>
+                onChange={(event) => {
                   dispatch({ type: 'printer/select', id: event.currentTarget.value })
-                }
+                }}
               >
                 {printers.items.map((printer) => (
                   <option key={printer.id} value={printer.id}>
@@ -358,9 +358,12 @@ export function PrinterPanel() {
 
             {selected !== null && optionKeys.length > 0 ? (
               <div class="printer-panel__controls">
-                {optionKeys.map((key) => (
-                  <OptionField key={key} optionKey={key} spec={selected.options[key]} />
-                ))}
+                {optionKeys.map((key) => {
+                  const spec = selected.options[key]
+                  return spec === undefined ? null : (
+                    <OptionField key={key} optionKey={key} spec={spec} />
+                  )
+                })}
               </div>
             ) : null}
 
@@ -370,7 +373,9 @@ export function PrinterPanel() {
                 class="ghost ghost--sm tip printer-panel__reset"
                 data-tip="恢复推荐设置（A4 · 双面长边 · 打印机默认分辨率）"
                 aria-label="恢复推荐设置（A4 · 双面长边 · 打印机默认分辨率）"
-                onClick={() => dispatch({ type: 'options/reset' })}
+                onClick={() => {
+                  dispatch({ type: 'options/reset' })
+                }}
               >
                 <RefreshIcon size={14} />
                 重置

@@ -16,7 +16,9 @@ function NoticeItem({ notice }: { notice: Notice }) {
     const timer = window.setTimeout(() => {
       dispatch({ type: 'notice/dismiss', id: notice.id })
     }, AUTO_DISMISS_MS)
-    return () => window.clearTimeout(timer)
+    return () => {
+      window.clearTimeout(timer)
+    }
   }, [dispatch, notice.id, notice.kind])
 
   const isError = notice.kind === 'error'
@@ -37,7 +39,9 @@ function NoticeItem({ notice }: { notice: Notice }) {
         type="button"
         class="notice__dismiss"
         aria-label={isError ? '关闭错误提示' : '关闭提示'}
-        onClick={() => dispatch({ type: 'notice/dismiss', id: notice.id })}
+        onClick={() => {
+          dispatch({ type: 'notice/dismiss', id: notice.id })
+        }}
       >
         <XIcon size={14} />
       </button>

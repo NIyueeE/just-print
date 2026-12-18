@@ -28,9 +28,13 @@ export function ThemeToggle() {
       return
     }
     const media = window.matchMedia('(prefers-color-scheme: dark)')
-    const onChange = (): void => setResolved(resolveTheme('system', media.matches))
+    const onChange = (): void => {
+      setResolved(resolveTheme('system', media.matches))
+    }
     media.addEventListener('change', onChange)
-    return () => media.removeEventListener('change', onChange)
+    return () => {
+      media.removeEventListener('change', onChange)
+    }
   }, [preference])
 
   // 图标与文案表示「当前」偏好；可访问名说明「点击之后会怎样」。
@@ -43,9 +47,9 @@ export function ThemeToggle() {
       class="ghost ghost--icon theme-toggle tip"
       data-tip={`${actionLabel}（当前：${PREFERENCE_LABEL[preference]}）`}
       aria-label={actionLabel}
-      onClick={() =>
+      onClick={() => {
         setPreference((current) => nextThemePreference(current, resolveTheme(current)))
-      }
+      }}
     >
       {preference === 'system' ? (
         <MonitorIcon size={16} />

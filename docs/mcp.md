@@ -1,29 +1,37 @@
-# MCP 接入
+# MCP integration
 
-[MCP](https://modelcontextprotocol.io) 让 Claude Code、Cursor 这类终端里的 agent
-直接调工具。Just Print 在容器里内置了 MCP 端点：agent 可以查设备、上传 PDF、
-提交打印、跟踪任务。
+> English | [简体中文](mcp.zh.md)
 
-相关文档：[Web API](api.md) · [部署指南](deployment.md) · [架构与实现](architecture.md)
+[MCP](https://modelcontextprotocol.io) lets terminal agents such as Claude Code
+and Cursor call tools directly. Just Print includes an MCP endpoint in the
+container: agents can inspect the device, upload a PDF, submit a print job and
+follow job state.
 
-## 为什么上传要绕一步
+Related documents: [Web API](api.md) · [Deployment guide](deployment.md) ·
+[Architecture](architecture.md)
 
-网页上传之所以理所当然，是因为**浏览器**跑在你机器上：它读文件、发 POST，字节
-直接进服务器。
+## Why upload takes a detour
 
-MCP 里没有浏览器。工具参数是模型生成的文本，如果上传工具收的是文件内容，模型就得
-把 PDF 的每个字节写进对话——1 MB 的 PDF 是 34 万 token，而且逐字复述会损坏内容。
+Web upload feels natural because the **browser** runs on your machine: it
+reads the file, sends a POST and the bytes go straight to the server.
 
-所以这里把「控制面」和「数据面」分开：
+MCP has no browser. Tool arguments are model-generated text; if the upload tool
+accepted file content, the model would have to write every byte of the PDF
+into the conversation — a 1 MB PDF is roughly 340k tokens, and retyping it
+would corrupt the content.
 
-- **控制面**走 MCP：查设备、提交任务、管任务。
-- **数据面**走终端：agent 执行一条 `curl`，把文件从磁盘直接推到服务器。
+So the control plane and the data plane are separate:
 
-终端就是 MCP 世界里的浏览器。你不需要额外装任何东西——只要 agent 能跑 shell。
+- **Control plane** over MCP: inspect the device, submit jobs, manage jobs.
+- **Data plane** over the terminal: the agent runs one `curl` command and
+  pushes the file from disk straight to the server.
 
-## 配置
+The terminal is the browser of the MCP world. Nothing extra needs to be
+installed — the agent only needs a shell.
 
-配置里有两个显式字段：令牌和设备。
+## Configuration
+
+The configuration has two explicit fields: the token and the device.
 
 ```json
 {
@@ -39,7 +47,7 @@ MCP 里没有浏览器。工具参数是模型生成的文本，如果上传工�
 }
 ```
 
-Claude Code 用命令行添加：
+Add it from the Claude Code command line:
 
 ```bash
 claude mcp add --transport http just-print-office \
@@ -48,38 +56,42 @@ claude mcp add --transport http just-print-office \
   --header "X-Just-Print-Device: office"
 ```
 
-`X-Just-Print-Device` 是 CUPS 队列名，必须是 `GET /api/printers` 返回的 `id`；
-只允许字母、数字、点、下划线与连字符，最长 64 字节，缺头或非法直接返回 `400`。
-想要第二台打印机就再配一个条目——一个连接只对应一台设备，模型既看不到别的队列，
-也改不了目标。
+`X-Just-Print-Device` is a CUPS queue name and must be an `id` returned by
+`GET /api/printers`; it accepts only letters, digits, dots, underscores and
+hyphens, up to 64 bytes. A missing or invalid header returns `400`. To target a
+second printer, add another entry — one connection maps to one device, so the
+model can neither see other queues nor change the target.
 
-服务部署在反向代理或 TLS 网关之后时，必须设置
-`JUST_PRINT_PUBLIC_BASE_URL=https://print.example.com`。MCP 用它生成上传地址，
-不会信任可被客户端伪造的 `X-Forwarded-Proto`；未配置时只从通过严格校验的
-`Host` 推导 `http://` 地址。
+When the service sits behind a reverse proxy or TLS gateway, set
+`JUST_PRINT_PUBLIC_BASE_URL=https://print.example.com`. MCP uses it to generate
+upload URLs and does not trust the client-spoofable `X-Forwarded-Proto`;
+without it, an `http://` URL is derived only from a strictly validated `Host`.
 
-令牌只出现在 HTTP 头里，不经过模型上下文，也不会被写进命令行。
+The token appears only in HTTP headers, never in the model context or in
+generated command lines.
 
-## 工具
+## Tools
 
-| 工具 | 参数 | 作用 | 副作用 |
+| Tool | Parameters | Purpose | Side effect |
 | --- | --- | --- | --- |
-| `get_device` | — | 设备状态与 IPP 选项目录 | 无 |
-| `create_upload_ticket` | `filename` | 签发一次性上传票据，返回可执行的 curl 命令 | 无 |
-| `print_document` | `file_id`、`options?` | 提交打印任务 | **出纸** |
-| `list_jobs` | `limit?`、`active?` | 本设备任务列表 | 无 |
-| `get_job` | `job_id` | 单个任务 | 无 |
-| `cancel_job` | `job_id` | 取消排队/打印中的任务 | 取消任务 |
-| `delete_file` | `file_id` | 删除尚未打印的上传文件 | 删临时文件 |
+| `get_device` | — | Device state and IPP option catalog | None |
+| `create_upload_ticket` | `filename` | Issue a one-time upload ticket and return an executable curl command | None |
+| `print_document` | `file_id`, `options?` | Submit a print job | **Prints paper** |
+| `list_jobs` | `limit?`, `active?` | Jobs for this device | None |
+| `get_job` | `job_id` | One job | None |
+| `cancel_job` | `job_id` | Cancel a queued/printing job | Cancels a job |
+| `delete_file` | `file_id` | Delete an upload that has not been printed | Deletes a temporary file |
 
-每个工具只做一件事：上传成功不代表打印成功，失败时模型能准确知道停在哪一步。
+Each tool does one thing: a successful upload does not mean a successful print,
+and on failure the model can tell exactly which step stopped.
 
-## 典型流程
+## Typical flow
 
-用户说「把 `~/reports/q3.pdf` 打出来」：
+The user says “print `~/reports/q3.pdf`”:
 
-1. `get_device` —— 确认设备在线，拿到 `sides` / `copies` 等选项的合法取值。
-2. `create_upload_ticket({"filename": "q3.pdf"})` —— 返回：
+1. `get_device` — confirm the device is online and get valid values for
+   `sides`, `copies` and other options.
+2. `create_upload_ticket({"filename": "q3.pdf"})` — returns:
 
    ```json
    {
@@ -89,8 +101,8 @@ claude mcp add --transport http just-print-office \
    }
    ```
 
-3. 在终端执行（把 `{path}` 换成本机路径，必须用 `--data-binary`，`-d` 会去掉换行
-   从而损坏 PDF）：
+3. Run it in the terminal (replace `{path}` with the local path; use
+   `--data-binary`, because `-d` strips newlines and corrupts the PDF):
 
    ```bash
    curl -sS --fail-with-body -X POST --data-binary @"$HOME/reports/q3.pdf" \
@@ -99,64 +111,80 @@ claude mcp add --transport http just-print-office \
    ```
 
 4. `print_document({"file_id": "733d6aaf...", "options": {"sides": "two-sided-long-edge"}})`
-5. 需要跟进度时 `get_job({"job_id": "office-8"})`。
+5. When progress is needed, `get_job({"job_id": "office-8"})`.
 
-`upload_url` 优先来自 `JUST_PRINT_PUBLIC_BASE_URL`；没有配置时才从经过严格
-authority 校验的 `Host` 头推导。经过反向代理或使用 HTTPS 时必须显式配置公共
-基地址，否则生成的上传地址可能是内部地址或 `http://`。
+`upload_url` comes from `JUST_PRINT_PUBLIC_BASE_URL` when configured; otherwise
+it is derived from a strictly validated authority in the `Host` header. Behind
+a reverse proxy or over HTTPS, set the public base URL explicitly, or the
+generated upload URL may be an internal address or `http://`.
 
-## 上传票据
+## Upload tickets
 
-票据是这条链路的安全核心：
+The ticket is the security core of this path:
 
-- **一次性**：兑换即失效，重放返回 `401 invalid_ticket`。
-- **5 分钟过期**：没上传就作废。
-- **只有一个能力**：创建一个 PDF 文件。不能打印、不能列任务、不能删东西。
-- **不绑定令牌**：即使出现在命令行历史或日志里，损失上限也只是「一个 PDF 被创建」。
+- **Single use**: redeeming invalidates it; replay returns
+  `401 invalid_ticket`.
+- **Expires after 5 minutes**: an unused ticket becomes invalid.
+- **One capability**: create one PDF file. It cannot print, list jobs or
+  delete anything.
+- **Not bound to the token**: even if it appears in shell history or logs, the
+  worst case is that one extra PDF is created.
 
-票据通道只接受 PDF：写入时校验 `%PDF-` 魔数，其它格式返回 `415`，并提示先转换。
-转换由 agent 负责，服务端的 LibreOffice 转换仍然只服务 Web 端上传。
+The ticket path accepts only PDFs: it checks the `%PDF-` magic on write and
+returns `415` for other formats, telling the caller to convert first. Conversion
+is the agent's job; server-side LibreOffice conversion still serves only web
+uploads.
 
-## 幂等
+## Idempotency
 
-打印是物理副作用，所以 `print_document` 会自动生成 `Idempotency-Key`
-（由 `file_id`、设备与选项派生）：
+Printing has physical side effects, so `print_document` automatically
+generates an `Idempotency-Key` (derived from `file_id`, device and options):
 
-- 相同参数在保留期（默认 10 分钟）内重复调用，服务端回放首次结果，
-  返回 `replayed: true`，**不会重复出纸**。网络超时后重试属于这种情况。
-- 要打第二份不要调两次，用 `options.copies`。
-- 重新上传会得到新的 `file_id`，那是一次新的逻辑动作。
+- Repeated calls with the same parameters during the retention window (default
+  10 minutes) replay the first result with `replayed: true` and **do not print
+  twice**. A retry after a network timeout falls into this case.
+- To print a second copy, do not call twice; use `options.copies`.
+- Uploading again produces a new `file_id`, which is a new logical action.
 
-## 错误码
+## Error codes
 
-工具错误里带服务端错误码和可自纠的提示：
+Tool errors carry the server error code and a self-correcting hint:
 
-| 错误 | 含义 | 模型该做什么 |
+| Error | Meaning | What the model should do |
 | --- | --- | --- |
-| `invalid_ticket` | 票据过期、已被使用或不存在 | 重新调 `create_upload_ticket` |
-| `unsupported_media_type` | 上传内容不是 PDF | 先转换成 PDF |
-| `payload_too_large` | 超过 `JUST_PRINT_MAX_UPLOAD_BYTES` | 先压缩 |
-| `invalid_controls` | 选项不在选项目录里 | 调 `get_device` 取合法值 |
-| `printer_unavailable` | 设备已停止或拒绝任务 | 不要重试，告诉用户检查打印机 |
-| `service_unavailable` / `gateway_timeout` | CUPS 暂时不可达或繁忙，附 `Retry-After` | 用相同参数重试 |
-| `not_found` | 文件/任务不存在或已过期 | 重新上传 |
+| `invalid_ticket` | Ticket expired, already used or missing | Call `create_upload_ticket` again |
+| `unsupported_media_type` | Upload is not a PDF | Convert to PDF first |
+| `payload_too_large` | Exceeds `JUST_PRINT_MAX_UPLOAD_BYTES` | Compress first |
+| `invalid_controls` | Option is not in the option catalog | Call `get_device` for valid values |
+| `printer_unavailable` | Printer is stopped or rejected the job | Do not retry; tell the user to check the printer |
+| `service_unavailable` / `gateway_timeout` | CUPS temporarily unreachable or busy, with `Retry-After` | Retry with the same parameters |
+| `not_found` | File/job missing or expired | Upload again |
 
-## 安全
+## Security
 
-- 端点与 `/api` 共用同一个 Bearer 令牌，鉴权在进入 MCP 之前完成。
-- 设备由请求头 `X-Just-Print-Device` 指定；每个连接只操作那一台设备，`cancel_job` / `get_job` 还会校验
-  `job_id` 的设备前缀。
-- 上传地址来自显式配置或严格校验的 `Host`；不会信任 `X-Forwarded-*`，生成的
-  `curl` 还会对 URL 做 shell 引用。
-- 服务不启用 CORS，跨站请求拿不到令牌；因此 MCP 端点没有额外做 Origin 白名单
-  （反向代理域名千变万化，白名单反而容易配错）。
-- MCP 和网页端共用同一个令牌，建议把服务放在内网或 TLS 网关之后。
+- The endpoint shares the same Bearer token as `/api`; authentication happens
+  before entering MCP.
+- The device is selected by the `X-Just-Print-Device` header; each connection
+  operates only on that device, and `cancel_job` / `get_job` also verify the
+  device prefix of `job_id`.
+- Upload URLs come from explicit configuration or a strictly validated `Host`;
+  `X-Forwarded-*` is never trusted, and the generated `curl` shell-quotes the
+  URL.
+- The service enables no CORS, so cross-site requests cannot obtain the token;
+  the MCP endpoint therefore has no extra Origin allowlist (reverse-proxy
+  domains vary, and an allowlist is easy to misconfigure).
+- MCP and the web UI share one token; keep the service on an internal network
+  or behind a TLS gateway.
 
-## 限制
+## Limits
 
-- 需要 agent 能执行 shell（Claude Code、Cursor agent 可以；纯 GUI 客户端不行）。
-- 只接受 PDF ≤ `JUST_PRINT_MAX_UPLOAD_BYTES`（默认 64 MiB）。
-- 同时缓存的设备端点上限 32。达到上限时会先回收闲置超过 30 分钟、且没有在途
-  请求的设备；只有所有设备都在处理请求时才返回可重试的 `503`，不会永久拒绝新设备。
-- 长时间无活动的 legacy MCP 会话可能随设备缓存回收而被关闭，客户端重新
-  `initialize` 即可；`2026-07-28` 无状态协议不受影响。
+- The agent must be able to run a shell (Claude Code and Cursor agents can;
+  GUI-only clients cannot).
+- Only PDFs ≤ `JUST_PRINT_MAX_UPLOAD_BYTES` (default 64 MiB) are accepted.
+- At most 32 device endpoints are cached. At capacity, idle devices with no
+  in-flight requests are reclaimed; only when every device is serving a request
+  does it return a retryable `503`, so new devices are never permanently
+  rejected.
+- Long-idle legacy MCP sessions may be closed when the device cache is
+  reclaimed; the client can `initialize` again. The `2026-07-28` stateless
+  protocol is unaffected.

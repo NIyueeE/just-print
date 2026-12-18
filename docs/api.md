@@ -1,76 +1,88 @@
 # Just Print — Web API v1
 
-相关文档：[部署指南](deployment.md) · [架构与实现](architecture.md) ·
-[本地开发](development.md)
+> English | [简体中文](api.zh.md)
 
-例外有两处：`POST /uploads/{ticket}` 用一次性票据鉴权（见文末），
-`/mcp` 是 MCP 端点，仍然要求同一个 Bearer 令牌，外加设备请求头（见 [MCP 接入](mcp.md)）。
+Related documents: [Deployment guide](deployment.md) ·
+[Architecture](architecture.md) · [Local development](development.md)
 
-除 `/healthz`、`/readyz` 与静态前端外，所有接口都在 `/api` 前缀下，并且必须携带
-`Authorization: Bearer <token>`（`JUST_PRINT_TOKEN`）。未带令牌或令牌错误返回
-`401`；令牌未配置时服务拒绝启动（fail-closed）。`/api` 下不存在的路径返回统一的
-`404 not_found` JSON 信封（不会落入前端静态页面）。
+There are two exceptions: `POST /uploads/{ticket}` authenticates with a
+one-time ticket (see the end of this page), and `/mcp` is the MCP endpoint,
+which still requires the same Bearer token plus the device header (see
+[MCP integration](mcp.md)).
 
-所有 `/api`、`/mcp` 与 `/uploads/{ticket}` 响应带 `Cache-Control: no-store`；
-所有响应带 `X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`、
-`X-Frame-Options: DENY`、`Content-Security-Policy` 与 `Permissions-Policy`。
-每个响应带 `x-request-id`（客户端可传入同名请求头透传）。`/api`、`/mcp` 与票据
-上传共享同一请求超时、请求指标和追踪上下文。
+Except for `/healthz`, `/readyz` and the static frontend, every endpoint lives
+under `/api` and requires `Authorization: Bearer <token>`
+(`JUST_PRINT_TOKEN`). A missing or wrong token returns `401`; when no token is
+configured the service refuses to start (fail-closed). Unknown `/api` paths
+return the unified `404 not_found` JSON envelope instead of falling through to
+the frontend.
 
-## 通用错误格式
+All `/api`, `/mcp` and `/uploads/{ticket}` responses carry
+`Cache-Control: no-store`; every response carries
+`X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`,
+`X-Frame-Options: DENY`, `Content-Security-Policy` and `Permissions-Policy`.
+Every response has an `x-request-id` (a client-supplied header of the same name
+is propagated). `/api`, `/mcp` and ticket uploads share the same request
+timeout, request metrics and tracing context.
 
-所有错误响应均为 JSON：
+## Common error format
+
+Every error response is JSON:
 
 ```json
 {
   "error": {
     "code": "not_found",
-    "message": "任务不存在或已失效"
+    "message": "Job does not exist or has expired"
   }
 }
 ```
 
-错误码：
+Error codes:
 
-| code | HTTP | 含义 |
+| code | HTTP | Meaning |
 | --- | --- | --- |
-| `unauthorized` | 401 | 缺少或错误的 Bearer 令牌 |
-| `invalid_ticket` | 401 | 上传票据无效、已过期或已被使用 |
-| `bad_request` | 400 | 请求体/参数不合法 |
-| `not_found` | 404 | 文件、打印机或任务不存在 |
-| `unsupported_media_type` | 415 | 上传格式不在支持列表 |
-| `payload_too_large` | 413 | 上传超过大小限制 |
-| `conversion_failed` | 422 | LibreOffice 转换失败 |
-| `printer_unavailable` | 409 | 打印机停止/拒绝任务 |
-| `conflict` | 409 | 资源状态冲突（文件正在打印/预览） |
-| `idempotency_conflict` | 409 | 幂等键正在处理或已用于不同请求；附 `Retry-After` |
-| `invalid_controls` | 400 | 选项不是打印机选项目录中的合法值 |
-| `bad_gateway` | 502 | CUPS 返回无法处理的响应 |
-| `service_unavailable` | 503 | CUPS 暂时不可达或繁忙；附 `Retry-After` |
-| `gateway_timeout` | 504 | CUPS 响应超时；附 `Retry-After` |
-| `internal` | 500 | 其它内部错误 |
+| `unauthorized` | 401 | Missing or wrong Bearer token |
+| `invalid_ticket` | 401 | Upload ticket is invalid, expired or already used |
+| `bad_request` | 400 | Invalid request body or parameters |
+| `not_found` | 404 | File, printer or job does not exist |
+| `unsupported_media_type` | 415 | Upload format is not in the supported list |
+| `payload_too_large` | 413 | Upload exceeds the size limit |
+| `conversion_failed` | 422 | LibreOffice conversion failed |
+| `printer_unavailable` | 409 | Printer is stopped or rejected the job |
+| `conflict` | 409 | Resource-state conflict (file is being printed/previewed) |
+| `idempotency_conflict` | 409 | Idempotency key is in progress or was used for a different request; includes `Retry-After` |
+| `invalid_controls` | 400 | An option is not a valid value in the printer's option catalog |
+| `bad_gateway` | 502 | CUPS returned a response that cannot be handled |
+| `service_unavailable` | 503 | CUPS is temporarily unreachable or busy; includes `Retry-After` |
+| `gateway_timeout` | 504 | CUPS timed out; includes `Retry-After` |
+| `internal` | 500 | Other internal error |
 
-## 健康检查与就绪
+## Health checks and readiness
 
-- `GET /healthz` — 进程存活探针，始终返回 `200 ok`（不依赖 CUPS）。
-- `GET /readyz` — 就绪探针，通过 IPP 查询 CUPS；成功 `200 ready`，失败
-  `503 cups unavailable`。
-- `GET /api/metrics` — Prometheus 文本格式指标（需要令牌）。
+- `GET /healthz` — liveness probe, always returns `200 ok` (does not depend on CUPS).
+- `GET /readyz` — readiness probe, queries CUPS over IPP; `200 ready` on success,
+  `503 cups unavailable` on failure.
+- `GET /api/metrics` — Prometheus text metrics (requires the token).
 
 ## POST /api/files
 
-`multipart/form-data`，字段名为 `file`，最大 64 MiB（可由
-`JUST_PRINT_MAX_UPLOAD_BYTES` 调整，恰好等于上限的文件也会被接受）。请求体
-流式落盘，不会整体读入内存（Markdown 渲染时例外，它需要整体读入）；并发上传
-数由 `JUST_PRINT_UPLOAD_SLOTS` 限制，需要转换的格式先取得转换槽再落盘，排队
-中的请求不会在临时目录里留下源文件。
+`multipart/form-data` with the field name `file`, up to 64 MiB (adjustable via
+`JUST_PRINT_MAX_UPLOAD_BYTES`; a file exactly at the limit is accepted). The
+request body is streamed to disk rather than buffered in memory (Markdown
+rendering is the exception, because it needs the whole file); concurrent
+uploads are limited by `JUST_PRINT_UPLOAD_SLOTS`. Formats that need conversion
+acquire a conversion slot before writing to disk, so queued requests leave no
+source files in the temporary directory.
 
-支持扩展名与镜像内置 LibreOffice 注册的 `IMPORT` 过滤器一致，另加
-Markdown 与纯文本。完整列表由 `GET /api/formats` 返回，客户端不硬编码。
-`.pdf` 校验 `%PDF-` 魔数后原样通过；`.md` 先渲染为带打印样式的 HTML（原始
-HTML 一律转义）再转换；其它格式由镜像内置 LibreOffice 转换为 PDF。
+Supported extensions match the `IMPORT` filters registered by the image's
+LibreOffice, plus Markdown and plain text. The complete list is returned by
+`GET /api/formats`; clients do not hard-code it. `.pdf` passes through after
+checking the `%PDF-` magic; `.md` is rendered to print-styled HTML first (raw
+HTML is always escaped) and then converted; other formats are converted to PDF
+by the bundled LibreOffice.
 
-成功（`201 Created`）：
+Success (`201 Created`):
 
 ```json
 {
@@ -80,24 +92,26 @@ HTML 一律转义）再转换；其它格式由镜像内置 LibreOffice 转换�
 }
 ```
 
-失败：`400`（缺少文件字段或文件为空）、`413`（超过大小限制）、
-`415`（格式不支持）、`422`（转换失败）、`503`（上传/转换通道繁忙，或已转换
-临时文件总量达到 `JUST_PRINT_MAX_TEMP_BYTES`）。
+Failures: `400` (missing file field or empty file), `413` (size limit),
+`415` (unsupported format), `422` (conversion failed), `503` (upload/conversion
+channel busy, or converted temporary files reached
+`JUST_PRINT_MAX_TEMP_BYTES`).
 
 ## GET /api/files/{id}
 
-流式返回转换后的 PDF（带 `Content-Length`），`Content-Type: application/pdf`，
-`Content-Disposition: inline; filename="preview.pdf"`。文件不存在或已过 TTL
-返回 `404`。
+Streams the converted PDF (with `Content-Length`), `Content-Type:
+application/pdf`, `Content-Disposition: inline; filename="preview.pdf"`. A
+missing or expired file returns `404`.
 
 ## DELETE /api/files/{id}
 
-删除尚未被打印/预览引用的上传文件，成功 `204`；文件不存在 `404`；文件正在被
-引用时 `409 conflict`。
+Deletes an uploaded file that is not referenced by a print or preview; `204` on
+success, `404` when the file does not exist, `409 conflict` while it is
+referenced.
 
 ## GET /api/formats
 
-成功（`200`）：
+Success (`200`):
 
 ```json
 {
@@ -108,10 +122,10 @@ HTML 一律转义）再转换；其它格式由镜像内置 LibreOffice 转换�
 
 ## GET /api/printers
 
-可选查询参数 `refresh=true` 跳过服务端缓存（默认缓存 10 秒，避免前端轮询放大
-为 CUPS 请求风暴）。
+The optional query parameter `refresh=true` skips the server cache (default
+cache 10 seconds, so frontend polling does not become a CUPS request storm).
 
-成功（`200`）：
+Success (`200`):
 
 ```json
 {
@@ -160,17 +174,19 @@ HTML 一律转义）再转换；其它格式由镜像内置 LibreOffice 转换�
 }
 ```
 
-- `id` 是 CUPS 打印机名，也是提交任务时的 `printer_id`。
-- `state`：`idle` / `printing` / `stopped` / `disabled`（来自 IPP
-  `printer-state` 与 `printer-is-accepting-jobs`）。
-- `options` 的键使用标准 IPP `job-*` 属性名；`kind` 决定前端控件类型与提交时
-  的 IPP 值编码。`options_error` 非空表示该打印机的选项目录读取失败（降级为空）。
-- 打印机没有可用选项时 `options` 为空对象。
-- CUPS 中没有任何打印机时返回 `200 {"printers":[]}`，不是错误。
+- `id` is the CUPS printer name and the `printer_id` used when submitting a job.
+- `state`: `idle` / `printing` / `stopped` / `disabled` (from IPP
+  `printer-state` and `printer-is-accepting-jobs`).
+- `options` keys use standard IPP `job-*` attribute names; `kind` determines
+  the frontend control type and the IPP value encoding on submission. A
+  non-null `options_error` means the printer's option catalog could not be read
+  (degraded to empty).
+- When a printer has no available options, `options` is an empty object.
+- When CUPS has no printers, the response is `200 {"printers":[]}`, not an error.
 
 ## POST /api/print
 
-请求体：
+Request body:
 
 ```json
 {
@@ -184,40 +200,50 @@ HTML 一律转义）再转换；其它格式由镜像内置 LibreOffice 转换�
 }
 ```
 
-`options` 可省略；提供时每个键必须来自 `/api/printers` 返回的选项目录，值必须
-是该选项的合法取值，否则 `400 invalid_controls`。
+`options` is optional; when present, every key must come from the option
+catalog returned by `/api/printers` and every value must be valid for that
+option, otherwise `400 invalid_controls`.
 
-请求体上限 64 KiB，超出返回 `413 payload_too_large`。
+The request body limit is 64 KiB; exceeding it returns `413 payload_too_large`.
 
-一次请求只提交一个文件。Web 界面的批量打印对每个文件分别调用本接口，并为每个
-文件生成独立的 `Idempotency-Key`；批量中部分文件提交失败时，重试会给已成功的
-文件发送同一个键，服务端回放原任务，不会重复出纸。
+One request submits one file. The web UI's batch print calls this endpoint once
+per file and generates an independent `Idempotency-Key` for each file; when part
+of a batch fails, retrying sends the same keys for the files that already
+succeeded, and the server replays the original jobs without printing twice.
 
-### 幂等性
+### Idempotency
 
-打印是物理副作用，因此**强烈建议**携带标准 `Idempotency-Key` 请求头（建议使用
-UUID）：
+Printing has physical side effects, so clients are **strongly encouraged** to
+send the standard `Idempotency-Key` header (a UUID is recommended):
 
-- 同一键 + 相同负载在保留期（默认 10 分钟，`JUST_PRINT_IDEMPOTENCY_TTL_SECS`）
-  内只产生一个 CUPS 任务；后续请求回放首次响应，并带
-  `Idempotency-Replayed: true`。最多同时保留 1024 个键，写满后淘汰最早的
-  已完成条目，被淘汰的键再次请求会按新提交处理。
-- 同一键 + 不同负载返回 `409 idempotency_conflict`。
-- 同一键 + 相同负载且首次请求仍在处理中时，服务端会在
-  `JUST_PRINT_IDEMPOTENCY_WAIT_SECS`（默认 15 秒）内等待它结束：首次请求成功则
-  回放其结果（同样带 `Idempotency-Replayed: true`），首次请求失败则本次请求接管
-  重试；等待超时才返回 `409 idempotency_conflict` 与 `Retry-After: 1`。
-- **客户端断开不会让提交消失**：`Print-Job` 已受理后即使连接中断（浏览器超时、
-  页面挂久后连接失效、关闭标签页），服务端仍会把任务提交完并把结果写入幂等键，
-  后续同键重试回放同一个 CUPS 任务，不会重复出纸，也不会一直冲突。
-- 提交超时、连接失败或响应无法解析时（任务可能已经创建），服务端会用写入
-  `job-name` 的唯一标记在 CUPS 中找回已创建的任务，避免重复出纸。
-- 对账查询本身也失败时（CUPS 过载时两者会一起失败），幂等键不会被放弃：
-  后续同键请求先用原标记对账，确认 CUPS 中没有对应任务后才重新提交。这段
-  期间返回 `502` / `503` / `504`，按上面的规则用同一个键重试即可。
-- 不携带该头时每次请求都会创建一个新任务。
+- The same key + payload produces only one CUPS job during the retention window
+  (default 10 minutes, `JUST_PRINT_IDEMPOTENCY_TTL_SECS`); later requests replay
+  the first response with `Idempotency-Replayed: true`. At most 1024 keys are
+  kept; when full, the oldest completed entries are evicted, and a request with
+  an evicted key is treated as a new submission.
+- The same key + a different payload returns `409 idempotency_conflict`.
+- The same key + the same payload while the first request is still in progress:
+  the server waits up to `JUST_PRINT_IDEMPOTENCY_WAIT_SECS` (default 15 seconds)
+  for it to finish. If the first request succeeds, the result is replayed (also
+  with `Idempotency-Replayed: true`); if it fails, this request takes over the
+  retry. Only a wait timeout returns `409 idempotency_conflict` with
+  `Retry-After: 1`.
+- **A client disconnect does not lose the submission**: after `Print-Job` has
+  been accepted, even if the connection drops (browser timeout, long-lived page
+  losing its connection, tab closed), the server finishes the submission and
+  stores the result under the idempotency key. Later retries with the same key
+  replay the same CUPS job, without duplicate printing or endless conflicts.
+- When submission times out, the connection fails or the response cannot be
+  parsed (the job may already exist), the server finds the created job in CUPS
+  through the unique marker written into `job-name`, avoiding duplicate prints.
+- If the reconciliation query itself fails (under CUPS overload both fail
+  together), the idempotency key is not abandoned: later requests with the same
+  key first reconcile with the original marker and resubmit only after
+  confirming that CUPS has no matching job. During this period the response is
+  `502` / `503` / `504`; retry with the same key as described above.
+- Without the header, every request creates a new job.
 
-成功（`202 Accepted`）：
+Success (`202 Accepted`):
 
 ```json
 {
@@ -229,19 +255,21 @@ UUID）：
 }
 ```
 
-`job_id` 是应用层任务 id，形式为 `<printer>-<CUPS 任务号>`。
+`job_id` is the application-level job id, in the form `<printer>-<CUPS job
+number>`.
 
-失败：`404 not_found`（文件或打印机不存在）、`400 invalid_controls`、
-`409 printer_unavailable` / `409 idempotency_conflict`、`503`（CUPS 不可用）、
-`504`（CUPS 超时）。
+Failures: `404 not_found` (file or printer does not exist),
+`400 invalid_controls`, `409 printer_unavailable` / `409 idempotency_conflict`,
+`503` (CUPS unavailable), `504` (CUPS timeout).
 
 ## GET /api/jobs
 
-查询参数：`limit`（1–200，默认 50）、`active`（`true` 时只返回排队/打印中）、
-`printer_id`（只看指定 CUPS 打印机，可选）。过滤在应用 `limit` 之前完成，因此
-不会因为其他打印机的历史任务而漏掉目标设备仍需展示的任务。
+Query parameters: `limit` (1–200, default 50), `active` (`true` returns only
+queued/printing jobs), `printer_id` (only jobs for that CUPS printer, optional).
+Filtering happens before `limit`, so historical jobs from other printers cannot
+hide jobs from the target device.
 
-成功（`200`）：
+Success (`200`):
 
 ```json
 {
@@ -261,49 +289,56 @@ UUID）：
 }
 ```
 
-`status` 为 `queued` / `printing` / `completed` / `failed` / `canceled`；任务已被
-CUPS 清理时为 `null`。`file_id` / `file_name` / `options` 来自应用层登记表，
-服务重启后可能缺失（CUPS 中的任务仍在）。取消任务后登记元数据会保留到 TTL
-（默认 24 小时），因此刷新页面仍能看到取消状态和可重打的文件关联。
+`status` is `queued` / `printing` / `completed` / `failed` / `canceled`; it is
+`null` when CUPS has already cleaned the job up. `file_id` / `file_name` /
+`options` come from the application-level registry and may be missing after a
+restart (the jobs themselves remain in CUPS). After a job is canceled, its
+metadata is kept until the TTL (default 24 hours), so a page refresh still shows
+the canceled state and the file link needed to reprint.
 
 ## GET /api/jobs/{id}
 
-`{id}` 使用 `<printer>-<job>` 形式；纯数字任务号仅在登记表中唯一匹配时接受，
-否则返回 `400`（多台打印机任务号可能重复）。
+`{id}` uses the `<printer>-<job>` form; a bare numeric job number is accepted
+only when it matches exactly one entry in the registry, otherwise `400` (job
+numbers can repeat across printers).
 
-成功（`200`）：返回单个 `JobView`（结构同上）。任务在 CUPS spool 中已被清理
-返回 `404`。
+Success (`200`): returns a single `JobView` (same structure as above). If CUPS
+has already cleaned the job from its spool, returns `404`.
 
 ## DELETE /api/jobs/{id}
 
-取消任务。成功 `204`；任务不存在 `404`；CUPS 拒绝取消返回 `409`/`502`。
+Cancels a job. `204` on success; `404` when the job does not exist; CUPS
+rejecting the cancel returns `409`/`502`.
 
 ## POST /uploads/{ticket}
 
-MCP 的终端上传通道。**不需要** Bearer 令牌：票据本身就是能力凭证，由 MCP 工具
-`create_upload_ticket` 签发，一次性、5 分钟过期、只能创建一个文件。
+The terminal upload path for MCP. It does **not** require a Bearer token: the
+ticket itself is the capability, issued by the MCP tool `create_upload_ticket`,
+single-use, expires after 5 minutes and can create only one file.
 
-请求体是**原始文件字节**（不是 multipart），必须用 `--data-binary`（`-d` 会去掉
-换行从而损坏 PDF）：
+The request body is **raw file bytes** (not multipart); use `--data-binary`
+(`-d` strips newlines and corrupts the PDF):
 
 ```bash
 curl -sS -X POST --data-binary @report.pdf 'http://host:8080/uploads/<ticket>'
 ```
 
-只接受 PDF（校验 `%PDF-` 魔数）。成功 `201`：
+Only PDFs are accepted (the `%PDF-` magic is checked). Success `201`:
 
 ```json
 { "id": "733d6aaf...", "name": "report.pdf", "size": 482913 }
 ```
 
-失败：`401 invalid_ticket`（票据无效、过期或已用过）、`413`（超过上限）、
-`415`（不是 PDF，提示先转换）。
+Failures: `401 invalid_ticket` (ticket invalid, expired or already used), `413`
+(over the limit), `415` (not a PDF; convert it first).
 
 ## /mcp
 
-MCP（Model Context Protocol）端点。需要与 `/api` 相同的
-`Authorization: Bearer` 令牌，外加必填的 `X-Just-Print-Device` 请求头
-（CUPS 队列名）；缺失或非法返回 `400`。同时支持 `2026-07-28`（无状态、逐请求
-`_meta`）与 `2025-11-25`（`initialize` 握手）两个协议版本。
+MCP (Model Context Protocol) endpoint. It requires the same
+`Authorization: Bearer` token as `/api` plus the required
+`X-Just-Print-Device` header (CUPS queue name); missing or invalid values
+return `400`. Both `2026-07-28` (stateless, per-request `_meta`) and
+`2025-11-25` (`initialize` handshake) protocol versions are supported.
 
-工具清单、上传流程与错误码见 [MCP 接入](mcp.md)。
+The tool list, upload flow and error codes are in
+[MCP integration](mcp.md).

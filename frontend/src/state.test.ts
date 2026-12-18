@@ -111,24 +111,24 @@ describe('上传状态机', () => {
       type: 'upload/add',
       items: [{ ...uploadItem('u1'), file }],
     })
-    expect(state.uploads.items[0].phase).toBe('selected')
+    expect(state.uploads.items[0]?.phase).toBe('selected')
 
     state = appReducer(state, { type: 'upload/start', id: 'u1' })
-    expect(state.uploads.items[0].phase).toBe('uploading')
+    expect(state.uploads.items[0]?.phase).toBe('uploading')
 
     state = appReducer(state, { type: 'upload/progress', id: 'u1', percent: 40 })
-    expect(state.uploads.items[0].phase).toBe('uploading')
+    expect(state.uploads.items[0]?.phase).toBe('uploading')
 
     state = appReducer(state, { type: 'upload/progress', id: 'u1', percent: 100 })
-    expect(state.uploads.items[0].phase).toBe('converting')
+    expect(state.uploads.items[0]?.phase).toBe('converting')
 
     state = appReducer(state, {
       type: 'upload/success',
       id: 'u1',
       result: { id: 'file-1', name: 'a.pdf', size: 1 },
     })
-    expect(state.uploads.items[0].phase).toBe('ready')
-    expect(state.uploads.items[0].result?.id).toBe('file-1')
+    expect(state.uploads.items[0]?.phase).toBe('ready')
+    expect(state.uploads.items[0]?.result?.id).toBe('file-1')
 
     state = appReducer(state, {
       type: 'upload/preview-loading',
@@ -164,12 +164,12 @@ describe('上传状态机', () => {
       { type: 'upload/error', id: 'u2', message: '上传超时，请重试。' },
     )
     expect(state.uploads.preview?.status).toBe('error')
-    expect(state.uploads.items[0].result).not.toBeNull()
-    expect(state.uploads.items[1].phase).toBe('error')
+    expect(state.uploads.items[0]?.result).not.toBeNull()
+    expect(state.uploads.items[1]?.phase).toBe('error')
     // 重试该文件不会清掉另一个已经转换好的文件。
     state = appReducer(state, { type: 'upload/requeue', id: 'u2' })
-    expect(state.uploads.items[1].phase).toBe('selected')
-    expect(state.uploads.items[0].result).not.toBeNull()
+    expect(state.uploads.items[1]?.phase).toBe('selected')
+    expect(state.uploads.items[0]?.result).not.toBeNull()
   })
 
   it('removing a file drops its preview but leaves the other files intact', () => {
@@ -183,7 +183,7 @@ describe('上传状态机', () => {
       { type: 'upload/remove', id: 'u2' },
     )
     expect(state.uploads.items).toHaveLength(1)
-    expect(state.uploads.items[0].id).toBe('u1')
+    expect(state.uploads.items[0]?.id).toBe('u1')
     expect(state.uploads.preview).toBeNull()
     state = appReducer(state, { type: 'upload/reset' })
     expect(state.uploads.items).toEqual([])
@@ -197,7 +197,7 @@ describe('上传状态机', () => {
       { type: 'upload/error-set', message: '一次最多处理 50 个文件' },
     )
     expect(state.uploads.items).toHaveLength(2)
-    expect(state.uploads.items[0].result).not.toBeNull()
+    expect(state.uploads.items[0]?.result).not.toBeNull()
     expect(state.uploads.error).toBe('一次最多处理 50 个文件')
     state = appReducer(state, { type: 'upload/error-clear' })
     expect(state.uploads.error).toBeNull()
@@ -211,7 +211,7 @@ describe('打印机与默认选项', () => {
       printers: [printer('p1', '一号'), printer('p2', '二号')],
     })
     expect(state.selectedPrinterId).toBe('p1')
-    expect(state.options.media).toBe('iso_a4_210x297mm')
+    expect(state.options['media']).toBe('iso_a4_210x297mm')
   })
 
   it('keeps the current selection across refreshes and resets options on switch', () => {
@@ -221,10 +221,10 @@ describe('打印机与默认选项', () => {
     )
     state = appReducer(state, { type: 'printers/loaded', printers: [printer('p1', '一号')] })
     expect(state.selectedPrinterId).toBe('p1')
-    expect(state.options.media).toBe('na_letter_8.5x11in')
+    expect(state.options['media']).toBe('na_letter_8.5x11in')
 
     state = appReducer(state, { type: 'printer/select', id: 'p1' })
-    expect(state.options.media).toBe('iso_a4_210x297mm')
+    expect(state.options['media']).toBe('iso_a4_210x297mm')
   })
 })
 

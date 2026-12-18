@@ -29,6 +29,12 @@ function jsonResponse(
   })
 }
 
+function requestUrl(input: RequestInfo | URL): string {
+  if (typeof input === 'string') return input
+  if (input instanceof URL) return input.href
+  return input.url
+}
+
 beforeEach(() => {
   sessionStorage.clear()
   sessionStorage.setItem('just_print_token', 'test-token')
@@ -109,17 +115,19 @@ describe('Retry-After 与可重试判定', () => {
 
 describe('请求行为', () => {
   it('sends Idempotency-Key and Authorization, and reports replays', async () => {
-    const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
-      jsonResponse(
-        {
-          job_id: 'CUPS-PDF-8',
-          printer_id: 'CUPS-PDF',
-          status: 'queued',
-          created_at_ms: 1,
-          file_name: 'report.pdf',
-        },
-        202,
-        { 'Idempotency-Replayed': 'true' },
+    const fetchMock = vi.fn((_input: RequestInfo | URL, _init?: RequestInit) =>
+      Promise.resolve(
+        jsonResponse(
+          {
+            job_id: 'CUPS-PDF-8',
+            printer_id: 'CUPS-PDF',
+            status: 'queued',
+            created_at_ms: 1,
+            file_name: 'report.pdf',
+          },
+          202,
+          { 'Idempotency-Replayed': 'true' },
+        ),
       ),
     )
     vi.stubGlobal('fetch', fetchMock)
@@ -143,7 +151,9 @@ describe('请求行为', () => {
   })
 
   it('turns 401 into an unauthorized ApiError and never leaks the token into the URL', async () => {
-    const fetchMock = vi.fn(async (_input: RequestInfo | URL) => new Response('', { status: 401 }))
+    const fetchMock = vi.fn((_input: RequestInfo | URL) =>
+      Promise.resolve(new Response('', { status: 401 })),
+    )
     vi.stubGlobal('fetch', fetchMock)
 
     await expect(listPrinters()).rejects.toBeInstanceOf(ApiError)
@@ -154,10 +164,12 @@ describe('请求行为', () => {
   it('surfaces Retry-After on 503', async () => {
     vi.stubGlobal(
       'fetch',
-      vi.fn(async () =>
-        jsonResponse({ error: { code: 'service_unavailable', message: 'CUPS 不可用' } }, 503, {
-          'Retry-After': '3',
-        }),
+      vi.fn(() =>
+        Promise.resolve(
+          jsonResponse({ error: { code: 'service_unavailable', message: 'CUPS 不可用' } }, 503, {
+            'Retry-After': '3',
+          }),
+        ),
       ),
     )
     await expect(listPrinters()).rejects.toMatchObject({
@@ -167,12 +179,14 @@ describe('请求行为', () => {
   })
 
   it('bypasses the server cache with refresh=true and unwraps formats', async () => {
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
-      const url = String(input)
+    const fetchMock = vi.fn((input: RequestInfo | URL) => {
+      const url = requestUrl(input)
       if (url.startsWith('/api/formats')) {
-        return jsonResponse({ extensions: ['pdf', 'docx'], max_upload_bytes: 1024 }, 200)
+        return Promise.resolve(
+          jsonResponse({ extensions: ['pdf', 'docx'], max_upload_bytes: 1024 }, 200),
+        )
       }
-      return jsonResponse({ printers: [] }, 200)
+      return Promise.resolve(jsonResponse({ printers: [] }, 200))
     })
     vi.stubGlobal('fetch', fetchMock)
 
@@ -188,9 +202,7 @@ describe('请求行为', () => {
   it('maps transport failures to a network ApiError', async () => {
     vi.stubGlobal(
       'fetch',
-      vi.fn(async () => {
-        throw new TypeError('Failed to fetch')
-      }),
+      vi.fn(() => Promise.reject(new TypeError('Failed to fetch'))),
     )
     await expect(listPrinters()).rejects.toMatchObject({ code: 'network', status: 0 })
   })

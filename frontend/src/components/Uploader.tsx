@@ -240,7 +240,9 @@ export function Uploader() {
     return () => {
       if (uploadRunRef.current !== null) {
         uploadRunRef.current.cancelled = true
-        uploadRunRef.current.controllers.forEach((controller) => controller.abort())
+        uploadRunRef.current.controllers.forEach((controller) => {
+          controller.abort()
+        })
       }
       previewControllerRef.current?.abort()
     }
@@ -478,8 +480,8 @@ export function Uploader() {
         notice: createNotice('error', `有 ${failed} 个文件上传失败，请查看文件列表`),
       })
     }
-    if (previewRef.current === null && ready.length > 0) {
-      const first = ready[0]
+    const first = ready[0]
+    if (previewRef.current === null && first !== undefined) {
       setPreviewOpen(true)
       void loadPreview(first.itemId, first.fileId)
     }
@@ -621,6 +623,8 @@ export function Uploader() {
         </div>
       ) : null}
 
+      {/* 拖放是纯指针交互；内层 role="button" 的 target 负责键盘入口。 */}
+      {/* eslint-disable-next-line jsx-a11y/no-static-element-interactions -- pointer-only drag wrapper; the nested role=button target owns keyboard interaction */}
       <div
         class="uploader__dropzone"
         data-phase={dropPhase}
@@ -722,7 +726,9 @@ export function Uploader() {
               type="button"
               class="uploader__dismiss"
               aria-label="关闭错误提示"
-              onClick={() => dispatch({ type: 'upload/error-clear' })}
+              onClick={() => {
+                dispatch({ type: 'upload/error-clear' })
+              }}
             >
               <XIcon size={14} />
             </button>
@@ -755,7 +761,9 @@ export function Uploader() {
                         data-tip={`预览 ${item.name}`}
                         aria-label={`预览 ${item.name}`}
                         disabled={busy}
-                        onClick={() => openPreview(item)}
+                        onClick={() => {
+                          openPreview(item)
+                        }}
                       >
                         <EyeIcon size={14} />
                       </button>
@@ -852,7 +860,9 @@ export function Uploader() {
               aria-label={previewOpen ? '收起预览' : '展开预览'}
               aria-expanded={previewOpen}
               aria-controls="uploader-preview-frame"
-              onClick={() => setPreviewOpen((open) => !open)}
+              onClick={() => {
+                setPreviewOpen((open) => !open)
+              }}
             >
               {previewOpen ? <ChevronUpIcon size={14} /> : <ChevronDownIcon size={14} />}
             </button>

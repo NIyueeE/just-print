@@ -60,9 +60,7 @@ export function resolveAttempt(
   }
   const keys: Record<string, string> = {}
   for (const item of fingerprints) {
-    if (keys[item] === undefined) {
-      keys[item] = createKey()
-    }
+    keys[item] ??= createKey()
   }
   return {
     attempt: { fingerprint, keys, settled: false },

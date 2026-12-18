@@ -1,0 +1,97 @@
+name: Test build
+
+# CD test builds: build and smoke-test the container image at an arbitrary
+# commit WITHOUT creating a release. See AGENTS.md §6 and docs/release.md.
+# Releases are tag-driven only (release.yml); this workflow never publishes.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Full commit SHA, branch, or tag to build"
+        required: false
+        default: "main"
+      targets:
+        description: "Platform groups, comma-separated (linux)"
+        required: false
+        default: "linux"
+
+run-name: Test build ${{ inputs.ref }} [${{ inputs.targets }}]
+
+permissions:
+  contents: read
+
+# One dispatch per ref and target set: a repeated build cancels itself, but
+# builds for different target groups can run side by side.
+concurrency:
+  group: test-build-${{ inputs.ref }}-${{ inputs.targets }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    name: plan matrix
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+
+      - name: Build matrix from .github/targets.json
+        id: plan
+        env:
+          REQUESTED: ${{ inputs.targets }}
+        run: |
+          set -euo pipefail
+          matrix="$(jq -c --arg requested "$REQUESTED" '
+            ($requested | split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0))) as $groups
+            | [.[] | select(.test_build == true) | select(.group as $g | $groups | index($g))]
+            | {include: .}
+          ' .github/targets.json)"
+          count="$(jq '.include | length' <<<"$matrix")"
+          if [ "$count" -eq 0 ]; then
+            echo "::error::no target matched '$REQUESTED'; use linux"
+            exit 1
+          fi
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          echo "planned $count target(s): $matrix"
+
+  build:
+    name: build ${{ matrix.id }}
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      APT_REFRESH: ${{ github.run_id }}
+      SOURCE_URL: https://github.com/${{ github.repository }}
+      PLATFORM: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+
+      - uses: ./.github/actions/rust-setup
+        with:
+          install-just: "true"
+
+      - name: Build and smoke-test the image
+        run: just image
+
+      - name: Export the image artifact
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          docker save just-print:smoke | gzip > "dist/just-print-${{ matrix.id }}.tar.gz"
+
+      - name: Upload test artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-build-${{ matrix.id }}-${{ github.sha }}
+          path: dist/just-print-${{ matrix.id }}.tar.gz
+          if-no-files-found: error
+          retention-days: 7
