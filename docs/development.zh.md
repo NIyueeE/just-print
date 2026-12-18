@@ -96,6 +96,8 @@ preflight 会从标签 commit 重跑确定性检查。
   `src/conversion.rs`,临时文件管理位于 `src/store.rs`,MCP 位于 `src/mcp/`。
 - Preact 前端:可复用 UI 位于 `frontend/src/components/`,API 类型与调用位于
   `frontend/src/api.ts`,共享状态位于 `frontend/src/state.ts`。
+  组件用 `useAppStateSelector` 订阅所需的最小状态切片（整状态 `useAppState()`
+  仅用于测试）；轮询数据没变化时 action 返回原 state 对象。
 - 运行时容器:`Containerfile` 与 `container/entrypoint.sh`;入口逻辑测试位于
   `container/entrypoint.test.sh`。
 

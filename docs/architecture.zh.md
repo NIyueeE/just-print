@@ -95,6 +95,13 @@ just-print/
   `504 gateway_timeout` / `502 bad_gateway`，而不是笼统的 500。CUPS 返回
   `server-error-busy` 这类 RFC 8011 定义为「稍后重试」的状态码同样映射为 `503`。
 
+## 前端状态
+
+- `frontend/src/state.ts` 持有一个 reducer 驱动的外部 store。组件通过
+  `useAppStateSelector` 订阅，因此打印机/任务轮询与上传进度只会重渲染选中的
+  值发生变化的订阅者；轮询结果没有变化时保持原 state 对象，避免每 3–5 秒
+  重渲染整棵组件树。`useAppState()` 仅保留给测试与兼容调用。
+
 ## 幂等与失败语义
 
 - `POST /api/print` 支持标准 `Idempotency-Key`：键 → 指纹 → 响应三元组保存在

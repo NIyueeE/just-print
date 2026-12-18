@@ -20,20 +20,43 @@ import { GitHubIcon, LogoMark, LogoutIcon } from './icons'
 import { useAuthGuard } from './hooks/useAuthGuard'
 import { optionDoc } from './options'
 import { usePrintSubmission } from './print'
-import { deriveSteps, useAppDispatch, useAppState } from './state'
+import { deriveSteps, useAppDispatch, useAppStateSelector, type StepState } from './state'
 import { Tooltip } from './components/Tooltip'
 import './app.css'
 
+function sameSteps(
+  previous: [StepState, StepState, StepState],
+  next: [StepState, StepState, StepState],
+): boolean {
+  return previous[0] === next[0] && previous[1] === next[1] && previous[2] === next[2]
+}
+
+/** 步骤条单独订阅派生状态：任务/上传轮询不必重渲染整棵应用树。 */
+function FlowProgress() {
+  const stepStates = useAppStateSelector(deriveSteps, sameSteps)
+  return (
+    <FlowSteps
+      steps={[
+        { label: '上传文档', state: stepStates[0] },
+        { label: '打印设置', state: stepStates[1] },
+        { label: '任务状态', state: stepStates[2] },
+      ]}
+    />
+  )
+}
+
 export function App() {
-  const state = useAppState()
   const dispatch = useAppDispatch()
   const authGuard = useAuthGuard()
   const { submit } = usePrintSubmission()
-  const { token, authMessage, formats, print } = state
+  const tokenValue = useAppStateSelector((state) => state.token)
+  const authMessage = useAppStateSelector((state) => state.authMessage)
+  const formats = useAppStateSelector((state) => state.formats)
+  const print = useAppStateSelector((state) => state.print)
 
   // 支持格式与大小上限完全来自 /api/formats（不再硬编码扩展名列表）。
   useEffect(() => {
-    if (token === '' || formats !== null) {
+    if (tokenValue === '' || formats !== null) {
       return
     }
     const controller = new AbortController()
@@ -57,9 +80,9 @@ export function App() {
     return () => {
       controller.abort()
     }
-  }, [token, formats, dispatch, authGuard])
+  }, [tokenValue, formats, dispatch, authGuard])
 
-  if (token === '') {
+  if (tokenValue === '') {
     return (
       <TokenGate
         message={authMessage}
@@ -70,7 +93,6 @@ export function App() {
     )
   }
 
-  const stepStates = deriveSteps(state)
   const confirmation = print.confirmation
   // 服务端要求等待时把等待时长写进错误文案，否则用户会立刻重试、再撞一次同样的错误。
   const printError =
@@ -121,13 +143,7 @@ export function App() {
         </div>
       </header>
 
-      <FlowSteps
-        steps={[
-          { label: '上传文档', state: stepStates[0] },
-          { label: '打印设置', state: stepStates[1] },
-          { label: '任务状态', state: stepStates[2] },
-        ]}
-      />
+      <FlowProgress />
 
       <main class="app-main">
         <Uploader />

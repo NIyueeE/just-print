@@ -104,6 +104,15 @@ just-print/
   generic 500. RFC 8011 "try again" status codes such as `server-error-busy`
   also map to `503`.
 
+## Frontend state
+
+- `frontend/src/state.ts` owns one reducer-backed external store. Components
+  subscribe through `useAppStateSelector`, so printer/job polling and upload
+  progress only re-render the subscribers whose selected value changed.
+  Identical poll results keep the previous state object, avoiding a full tree
+  render every 3–5 seconds. `useAppState()` remains as a whole-state test and
+  compatibility helper.
+
 ## Idempotency and failure semantics
 
 - `POST /api/print` supports the standard `Idempotency-Key`: key → fingerprint

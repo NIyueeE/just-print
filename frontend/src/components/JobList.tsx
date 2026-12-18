@@ -34,7 +34,7 @@ import {
   isActiveJobStatus,
   MAX_JOB_VIEWS,
   useAppDispatch,
-  useAppState,
+  useAppStateSelector,
   type JobCounts,
   type PendingPrint,
 } from '../state'
@@ -140,10 +140,11 @@ function JobStatusIcon({ status }: { status: DisplayStatus }) {
 }
 
 export function JobList() {
-  const state = useAppState()
   const dispatch = useAppDispatch()
   const authGuard = useAuthGuard()
-  const { jobs, printers } = state
+  const jobs = useAppStateSelector((state) => state.jobs)
+  const printerItems = useAppStateSelector((state) => state.printers.items)
+  const tokenValue = useAppStateSelector((state) => state.token)
 
   const viewsRef = useRef(jobs.views)
   viewsRef.current = jobs.views
@@ -151,7 +152,7 @@ export function JobList() {
 
   // 首次挂载（含刷新页面后）拉取一次任务列表，恢复本地视图与计数。
   useEffect(() => {
-    if (hydratedRef.current || state.token === '') {
+    if (hydratedRef.current || tokenValue === '') {
       return
     }
     hydratedRef.current = true
@@ -180,7 +181,7 @@ export function JobList() {
     return () => {
       controller.abort()
     }
-  }, [state.token, dispatch, authGuard])
+  }, [tokenValue, dispatch, authGuard])
 
   const hasActive = jobs.views.some((job) => isActiveJobStatus(job.status))
   const counts = deriveJobCounts(jobs.views)
@@ -230,7 +231,7 @@ export function JobList() {
     },
     {
       intervalMs: 3000,
-      enabled: hasActive && state.token !== '',
+      enabled: hasActive && tokenValue !== '',
       backoffBaseMs: 2000,
       backoffMaxMs: 30_000,
     },
@@ -268,7 +269,7 @@ export function JobList() {
     if (job.file_id === null) {
       return
     }
-    const printer = printers.items.find((candidate) => candidate.id === job.printer_id) ?? null
+    const printer = printerItems.find((candidate) => candidate.id === job.printer_id) ?? null
     const summary =
       printer !== null
         ? summarizeOptions(printer, job.options).map((row) => ({
@@ -361,7 +362,7 @@ export function JobList() {
         {jobs.views.map((job) => {
           const status = displayStatus(job)
           const printerName =
-            printers.items.find((printer) => printer.id === job.printer_id)?.name ?? job.printer_id
+            printerItems.find((printer) => printer.id === job.printer_id)?.name ?? job.printer_id
           const name = job.file_name ?? job.name ?? job.id
           const active = isActiveJobStatus(job.status)
           return (

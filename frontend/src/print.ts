@@ -22,7 +22,7 @@ import { printFingerprint, resolveAttempt } from './idempotency'
 import {
   createNotice,
   useAppDispatch,
-  useAppState,
+  useAppStateSelector,
   type PendingPrint,
   type PendingPrintItem,
 } from './state'
@@ -161,11 +161,12 @@ function retryAfterOf(failures: FailedItem[]): number | null {
 }
 
 export function usePrintSubmission(): PrintSubmission {
-  const state = useAppState()
   const dispatch = useAppDispatch()
   const authGuard = useAuthGuard()
-  const attemptRef = useRef(state.print.attempt)
-  attemptRef.current = state.print.attempt
+  const tokenValue = useAppStateSelector((state) => state.token)
+  const attempt = useAppStateSelector((state) => state.print.attempt)
+  const attemptRef = useRef(attempt)
+  attemptRef.current = attempt
   const controllerRef = useRef<AbortController | null>(null)
 
   const cancel = useCallback((): void => {
@@ -175,10 +176,10 @@ export function usePrintSubmission(): PrintSubmission {
 
   // 退出登录会先递增会话代次；取消等待并确保旧响应永远不能写回。
   useEffect(() => {
-    if (state.token === '') {
+    if (tokenValue === '') {
       cancel()
     }
-  }, [cancel, state.token])
+  }, [cancel, tokenValue])
 
   useEffect(
     () => () => {

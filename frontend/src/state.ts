@@ -10,7 +10,7 @@
 
 import { createContext, createElement } from 'preact'
 import type { ComponentChildren } from 'preact'
-import { useContext, useReducer } from 'preact/hooks'
+import { useContext, useEffect, useRef, useState } from 'preact/hooks'
 import type { Formats, JobStatus, JobView, Printer, PrintPayload, UploadResult } from './api'
 import { getStoredToken } from './api'
 import { defaultCreateKey, type PrintAttempt } from './idempotency'
@@ -338,6 +338,77 @@ export function deriveSteps(state: AppState): [StepState, StepState, StepState] 
 }
 
 /* -------------------------------------------------------------------------- */
+/* 轮询去重                                                                    */
+/* -------------------------------------------------------------------------- */
+
+function sameStringRecord(left: Record<string, string>, right: Record<string, string>): boolean {
+  const keys = Object.keys(left)
+  if (keys.length !== Object.keys(right).length) {
+    return false
+  }
+  return keys.every((key) => left[key] === right[key])
+}
+
+function sameOptionSpecs(left: Printer['options'], right: Printer['options']): boolean {
+  const keys = Object.keys(left)
+  if (keys.length !== Object.keys(right).length) {
+    return false
+  }
+  return keys.every((key) => {
+    const a = left[key]
+    const b = right[key]
+    return a !== undefined && b !== undefined && JSON.stringify(a) === JSON.stringify(b)
+  })
+}
+
+function samePrinter(left: Printer, right: Printer): boolean {
+  return (
+    left.id === right.id &&
+    left.name === right.name &&
+    left.state === right.state &&
+    left.accepting_jobs === right.accepting_jobs &&
+    left.make_and_model === right.make_and_model &&
+    left.location === right.location &&
+    left.options_error === right.options_error &&
+    sameOptionSpecs(left.options, right.options)
+  )
+}
+
+function samePrinters(left: readonly Printer[], right: readonly Printer[]): boolean {
+  return (
+    left.length === right.length &&
+    left.every((printer, index) => {
+      const other = right[index]
+      return other !== undefined && samePrinter(printer, other)
+    })
+  )
+}
+
+function sameJob(left: JobView, right: JobView): boolean {
+  return (
+    left.id === right.id &&
+    left.printer_id === right.printer_id &&
+    left.name === right.name &&
+    left.file_id === right.file_id &&
+    left.file_name === right.file_name &&
+    left.status === right.status &&
+    left.error === right.error &&
+    left.created_at_ms === right.created_at_ms &&
+    sameStringRecord(left.options, right.options)
+  )
+}
+
+function sameJobs(left: readonly JobView[], right: readonly JobView[]): boolean {
+  return (
+    left.length === right.length &&
+    left.every((job, index) => {
+      const other = right[index]
+      return other !== undefined && sameJob(job, other)
+    })
+  )
+}
+
+/* -------------------------------------------------------------------------- */
 /* Reducer                                                                     */
 /* -------------------------------------------------------------------------- */
 
@@ -415,11 +486,12 @@ export function appReducer(state: AppState, action: Action): AppState {
       }))
 
     case 'upload/progress':
-      return updateUpload(state, action.id, (item) => ({
-        ...item,
-        phase: action.percent >= 100 ? 'converting' : 'uploading',
-        progress: action.percent,
-      }))
+      return updateUpload(state, action.id, (item) => {
+        const phase = action.percent >= 100 ? 'converting' : 'uploading'
+        return item.phase === phase && item.progress === action.percent
+          ? item
+          : { ...item, phase, progress: action.percent }
+      })
 
     case 'upload/success':
       return updateUpload(state, action.id, (item) => ({
@@ -503,7 +575,9 @@ export function appReducer(state: AppState, action: Action): AppState {
       return { ...state, uploads: { ...state.uploads, preview: null } }
 
     case 'printers/loading':
-      return { ...state, printers: { ...state.printers, status: 'loading' } }
+      return state.printers.status === 'loading'
+        ? state
+        : { ...state, printers: { ...state.printers, status: 'loading' } }
 
     case 'printers/loaded': {
       const { printers } = action
@@ -511,6 +585,15 @@ export function appReducer(state: AppState, action: Action): AppState {
       const selectedPrinterId = currentStillPresent
         ? state.selectedPrinterId
         : (printers[0]?.id ?? '')
+      if (
+        samePrinters(printers, state.printers.items) &&
+        selectedPrinterId === state.selectedPrinterId &&
+        state.printers.status === 'ready' &&
+        !state.printers.refreshing &&
+        state.printers.error === null
+      ) {
+        return state
+      }
       const selected = printers.find((printer) => printer.id === selectedPrinterId) ?? null
       return {
         ...state,
@@ -526,9 +609,18 @@ export function appReducer(state: AppState, action: Action): AppState {
     }
 
     case 'printers/refreshing':
-      return { ...state, printers: { ...state.printers, refreshing: action.value } }
+      return state.printers.refreshing === action.value
+        ? state
+        : { ...state, printers: { ...state.printers, refreshing: action.value } }
 
     case 'printers/error':
+      if (
+        state.printers.status === 'error' &&
+        state.printers.error === action.message &&
+        !state.printers.refreshing
+      ) {
+        return state
+      }
       return {
         ...state,
         printers: { ...state.printers, status: 'error', refreshing: false, error: action.message },
@@ -633,16 +725,22 @@ export function appReducer(state: AppState, action: Action): AppState {
         },
       }
 
-    case 'jobs/upsert':
+    case 'jobs/upsert': {
+      const views = mergeJobs(state.jobs.views, action.jobs)
+      const unchanged = sameJobs(views, state.jobs.views)
+      if (unchanged && state.jobs.lastError === null) {
+        return state
+      }
       return {
         ...state,
         jobs: {
           ...state.jobs,
-          views: mergeJobs(state.jobs.views, action.jobs),
+          views: unchanged ? state.jobs.views : views,
           lastError: null,
-          lastUpdatedMs: Date.now(),
+          lastUpdatedMs: unchanged ? state.jobs.lastUpdatedMs : Date.now(),
         },
       }
+    }
 
     case 'jobs/clear-finished':
       return {
@@ -654,41 +752,114 @@ export function appReducer(state: AppState, action: Action): AppState {
       }
 
     case 'jobs/polling':
-      return { ...state, jobs: { ...state.jobs, polling: action.value } }
+      return state.jobs.polling === action.value
+        ? state
+        : { ...state, jobs: { ...state.jobs, polling: action.value } }
 
     case 'jobs/error':
-      return { ...state, jobs: { ...state.jobs, lastError: action.message } }
+      return state.jobs.lastError === action.message
+        ? state
+        : { ...state, jobs: { ...state.jobs, lastError: action.message } }
   }
 }
 
 /* -------------------------------------------------------------------------- */
-/* Context                                                                     */
+/* Store                                                                       */
 /* -------------------------------------------------------------------------- */
 
-export interface AppContextValue {
-  state: AppState
+export interface AppStore {
+  getState: () => AppState
   dispatch: (action: Action) => void
+  subscribe: (listener: () => void) => () => void
 }
 
-const AppStateContext = createContext<AppContextValue | null>(null)
+function createAppStore(initialState: AppState): AppStore {
+  let state = initialState
+  const listeners = new Set<() => void>()
+  return {
+    getState: () => state,
+    dispatch: (action) => {
+      const next = appReducer(state, action)
+      if (next === state) {
+        return
+      }
+      state = next
+      for (const listener of listeners) {
+        listener()
+      }
+    },
+    subscribe: (listener) => {
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    },
+  }
+}
+
+const AppStoreContext = createContext<AppStore | null>(null)
 
 export function AppStateProvider({ children }: { children: ComponentChildren }) {
-  const [state, dispatch] = useReducer(appReducer, undefined, () => createInitialState())
-  return createElement(AppStateContext.Provider, { value: { state, dispatch } }, children)
+  const storeRef = useRef<AppStore | null>(null)
+  let store = storeRef.current
+  if (store === null) {
+    store = createAppStore(createInitialState())
+    storeRef.current = store
+  }
+  return createElement(AppStoreContext.Provider, { value: store }, children)
 }
 
-export function useAppState(): AppState {
-  const context = useContext(AppStateContext)
-  if (context === null) {
-    throw new Error('useAppState 必须在 AppStateProvider 内使用')
+/** 读取 store；仅用于需要读取当前值的事件处理器，不要用它订阅渲染。 */
+export function useAppStore(): AppStore {
+  const store = useContext(AppStoreContext)
+  if (store === null) {
+    throw new Error('useAppStore 必须在 AppStateProvider 内使用')
   }
-  return context.state
+  return store
+}
+
+/**
+ * 按选择器订阅状态：只有选择结果按 `isEqual` 变化时才重新渲染。
+ *
+ * 选择器每次渲染都会读取 store 的当前值，所以 props 变化、选择器随之变化时
+ * 也不会拿到旧值；订阅只负责在 store 更新后判断是否需要触发下一次渲染。
+ */
+export function useAppStateSelector<T>(
+  selector: (state: AppState) => T,
+  isEqual: (previous: T, next: T) => boolean = Object.is,
+): T {
+  const store = useAppStore()
+  const selectorRef = useRef(selector)
+  selectorRef.current = selector
+  const isEqualRef = useRef(isEqual)
+  isEqualRef.current = isEqual
+  const selectedRef = useRef<{ value: T } | null>(null)
+  const [, setRevision] = useState(0)
+
+  useEffect(() => {
+    const check = (): void => {
+      const next = selectorRef.current(store.getState())
+      const current = selectedRef.current
+      if (current === null || !isEqualRef.current(current.value, next)) {
+        selectedRef.current = { value: next }
+        setRevision((revision) => revision + 1)
+      }
+    }
+    const unsubscribe = store.subscribe(check)
+    check()
+    return unsubscribe
+  }, [store])
+
+  const value = selector(store.getState())
+  selectedRef.current = { value }
+  return value
+}
+
+/** 兼容旧调用点/测试的整状态订阅；组件应按需使用 `useAppStateSelector`。 */
+export function useAppState(): AppState {
+  return useAppStateSelector((state) => state)
 }
 
 export function useAppDispatch(): (action: Action) => void {
-  const context = useContext(AppStateContext)
-  if (context === null) {
-    throw new Error('useAppDispatch 必须在 AppStateProvider 内使用')
-  }
-  return context.dispatch
+  return useAppStore().dispatch
 }

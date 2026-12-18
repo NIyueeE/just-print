@@ -1,7 +1,11 @@
+import { createElement } from 'preact'
+import type { ComponentChildren } from 'preact'
+import { act, renderHook } from '@testing-library/preact'
 import { describe, expect, it } from 'vitest'
-import type { JobView, Printer } from './api'
+import { TOKEN_STORAGE_KEY, type JobView, type Printer } from './api'
 import { printFingerprint, resolveAttempt } from './idempotency'
 import {
+  AppStateProvider,
   appReducer,
   createInitialState,
   createNotice,
@@ -12,6 +16,8 @@ import {
   MAX_JOB_AGE_MS,
   MAX_JOB_VIEWS,
   pruneJobs,
+  useAppDispatch,
+  useAppStateSelector,
   type AppState,
 } from './state'
 
@@ -226,6 +232,24 @@ describe('打印机与默认选项', () => {
     state = appReducer(state, { type: 'printer/select', id: 'p1' })
     expect(state.options['media']).toBe('iso_a4_210x297mm')
   })
+
+  it('keeps the state identity when a printer poll returns the same data', () => {
+    const state = reduce({
+      type: 'printers/loaded',
+      printers: [printer('p1', '一号')],
+    })
+    const unchanged = appReducer(state, {
+      type: 'printers/loaded',
+      printers: [printer('p1', '一号')],
+    })
+    expect(unchanged).toBe(state)
+
+    const changed = appReducer(state, {
+      type: 'printers/loaded',
+      printers: [{ ...printer('p1', '一号'), state: 'printing' }],
+    })
+    expect(changed).not.toBe(state)
+  })
 })
 
 describe('任务视图', () => {
@@ -255,6 +279,21 @@ describe('任务视图', () => {
     const pruned = pruneJobs([stale, fresh, active], now)
     expect(pruned.map((view) => view.id).sort()).toEqual(['active', 'fresh'])
     expect(isActiveJobStatus(active.status)).toBe(true)
+  })
+
+  it('does not replace job state when an active poll returns no new information', () => {
+    const state = reduce({
+      type: 'jobs/upsert',
+      jobs: [job({ id: 'job-1', created_at_ms: 1 })],
+    })
+    const unchanged = appReducer(state, {
+      type: 'jobs/upsert',
+      jobs: [job({ id: 'job-1', created_at_ms: 1 })],
+    })
+    expect(unchanged).toBe(state)
+
+    const polling = appReducer(state, { type: 'jobs/polling', value: false })
+    expect(polling).toBe(state)
   })
 
   // 回归：CUPS 队列卡住时任务一直停在 queued/printing，active 曾可以无限
@@ -322,5 +361,50 @@ describe('步骤与打印尝试', () => {
     expect(state.print.submitting).toBe(false)
     expect(state.print.confirmation).toBeNull()
     expect(state.print.error).toBeNull()
+  })
+})
+
+describe('状态选择器', () => {
+  function Wrapper({ children }: { children?: ComponentChildren }) {
+    return createElement(AppStateProvider, null, children)
+  }
+
+  it('only rerenders subscribers whose selected value changed', async () => {
+    sessionStorage.setItem(TOKEN_STORAGE_KEY, 'token')
+    let renders = 0
+    const hook = renderHook(
+      () => {
+        const tokenValue = useAppStateSelector((state) => state.token)
+        const jobCount = useAppStateSelector((state) => state.jobs.views.length)
+        const dispatch = useAppDispatch()
+        renders += 1
+        return { tokenValue, jobCount, dispatch }
+      },
+      { wrapper: Wrapper },
+    )
+    const initialRenders = renders
+
+    await act(() => {
+      hook.result.current.dispatch({ type: 'printers/loading' })
+    })
+    expect(renders).toBe(initialRenders)
+
+    await act(() => {
+      hook.result.current.dispatch({
+        type: 'options/set',
+        key: 'media',
+        value: 'iso_a4_210x297mm',
+      })
+    })
+    expect(renders).toBe(initialRenders)
+
+    await act(() => {
+      hook.result.current.dispatch({
+        type: 'jobs/upsert',
+        jobs: [job({ id: 'job-1', created_at_ms: 1 })],
+      })
+    })
+    expect(renders).toBeGreaterThan(initialRenders)
+    expect(hook.result.current.jobCount).toBe(1)
   })
 })

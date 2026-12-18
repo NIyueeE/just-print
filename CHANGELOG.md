@@ -30,6 +30,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   page moved to `README.zh.md`. Product docs are bilingual pairs under `docs/`.
 - The frontend package no longer carries its own version; `Cargo.toml` is the
   single version source.
+- Polling and upload-progress updates now re-render only the components that
+  select the changed state slice; unchanged poll results keep the previous
+  state object. The touch-device top bar drops the backdrop blur to avoid
+  scroll-time repaints.
 
 ### Removed
 

@@ -27,7 +27,7 @@ import {
   XIcon,
 } from '../icons'
 import { defaultCreateKey } from '../idempotency'
-import { createNotice, useAppDispatch, useAppState, type UploadItem } from '../state'
+import { createNotice, useAppDispatch, useAppStateSelector, type UploadItem } from '../state'
 import { Tooltip } from './Tooltip'
 import './Uploader.css'
 
@@ -193,10 +193,11 @@ function isActivePhase(phase: UploadItem['phase']): boolean {
 }
 
 export function Uploader() {
-  const state = useAppState()
   const dispatch = useAppDispatch()
   const authGuard = useAuthGuard()
-  const { uploads, formats, formatsError } = state
+  const uploads = useAppStateSelector((state) => state.uploads)
+  const formats = useAppStateSelector((state) => state.formats)
+  const formatsError = useAppStateSelector((state) => state.formatsError)
   const [dragging, setDragging] = useState(false)
   const [previewOpen, setPreviewOpen] = useState(true)
   const inputRef = useRef<HTMLInputElement>(null)

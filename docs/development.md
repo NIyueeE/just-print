@@ -106,6 +106,9 @@ preflight repeats the deterministic gates from the tag commit.
   `src/store.rs`, MCP in `src/mcp/`.
 - Preact frontend: reusable UI under `frontend/src/components/`, API types and
   calls in `frontend/src/api.ts`, shared state in `frontend/src/state.ts`.
+  Components subscribe to the smallest state slice with `useAppStateSelector`
+  (whole-state `useAppState()` is for tests only); polling actions keep the
+  previous state object when their data is unchanged.
 - Runtime container: `Containerfile` and `container/entrypoint.sh`; the
   entrypoint logic tests are in `container/entrypoint.test.sh`.
 

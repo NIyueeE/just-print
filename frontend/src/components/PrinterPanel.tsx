@@ -20,7 +20,7 @@ import {
   sortOptionKeys,
   summarizeOptions,
 } from '../options'
-import { useAppDispatch, useAppState } from '../state'
+import { useAppDispatch, useAppStateSelector, useAppStore } from '../state'
 import { Tooltip } from './Tooltip'
 import './PrinterPanel.css'
 
@@ -39,13 +39,12 @@ const PRINTER_STATE_TIPS: Record<Printer['state'], string> = {
 }
 
 function OptionField({ optionKey, spec }: { optionKey: string; spec: OptionSpec }) {
-  const state = useAppState()
   const dispatch = useAppDispatch()
+  const value = useAppStateSelector((state) => state.options[optionKey] ?? '')
   // 选项名的专业解释（IPP 属性名与含义）走 Tooltip：视觉上悬停展示，
   // 屏幕阅读器通过 aria-describedby 朗读，两边语义一致。
   const tipId = useId()
   const doc = optionDoc(optionKey)
-  const value = state.options[optionKey] ?? ''
 
   return (
     <Tooltip tip={doc} describedId={tipId} className="tip--block">
@@ -107,11 +106,97 @@ export function payloadOptions(
   return result
 }
 
+/** 上传就绪状态与提交按钮单独订阅，选项控件不会随上传进度重渲染。 */
+function PrintActions({ selected }: { selected: Printer | null }) {
+  const dispatch = useAppDispatch()
+  const store = useAppStore()
+  const readyCount = useAppStateSelector(
+    (state) => state.uploads.items.filter((item) => item.result !== null).length,
+  )
+  const notReady = useAppStateSelector(
+    (state) => state.uploads.items.filter((item) => item.result === null).length,
+  )
+  const uploading = useAppStateSelector((state) =>
+    state.uploads.items.some(
+      (item) =>
+        item.phase === 'uploading' || item.phase === 'converting' || item.phase === 'queued',
+    ),
+  )
+  const submitting = useAppStateSelector((state) => state.print.submitting)
+  const canPrint =
+    readyCount > 0 && selected !== null && selected.accepting_jobs && !uploading && !submitting
+
+  function openConfirmation(): void {
+    if (readyCount === 0 || selected === null || uploading) {
+      return
+    }
+    const { options, uploads } = store.getState()
+    const readyItems = uploads.items.flatMap((item) =>
+      item.result === null ? [] : [{ item, result: item.result }],
+    )
+    const chosen = payloadOptions(selected, options)
+    dispatch({
+      type: 'print/confirm',
+      pending: {
+        // 每个文件一个 CUPS 任务，共享打印机与选项；顺序与列表一致。
+        items: readyItems.map(({ result }) => ({
+          payload: { file_id: result.id, printer_id: selected.id, options: chosen },
+          fileName: result.name,
+        })),
+        printerName: selected.name,
+        summary: summarizeOptions(selected, chosen).map((row) => ({
+          key: row.key,
+          label: row.label,
+          value: row.value,
+        })),
+      },
+    })
+  }
+
+  return (
+    <>
+      {readyCount === 0 ? (
+        <div class="inline-hint">
+          <InfoIcon size={15} />
+          <span>{uploading ? '文档上传/转换中，完成后即可打印' : '请先上传文档'}</span>
+        </div>
+      ) : (
+        <div class="inline-hint">
+          <InfoIcon size={15} />
+          <span>
+            已就绪 {readyCount} 个文档
+            {notReady > 0 ? `，另有 ${notReady} 个尚未上传或转换` : ''}
+            {readyCount > 1 ? '，将按列表顺序提交多个任务' : ''}
+          </span>
+        </div>
+      )}
+
+      {selected !== null && !selected.accepting_jobs ? (
+        <div class="inline-error" role="alert">
+          <AlertIcon size={16} />
+          <span>该打印机不接收新任务，请在 CUPS 中恢复</span>
+        </div>
+      ) : null}
+
+      <button
+        type="button"
+        class="primary printer-panel__submit"
+        disabled={!canPrint}
+        onClick={openConfirmation}
+      >
+        <SendIcon size={16} />
+        {readyCount > 1 ? `提交打印（${readyCount}）` : '提交打印'}
+      </button>
+    </>
+  )
+}
+
 export function PrinterPanel() {
-  const state = useAppState()
   const dispatch = useAppDispatch()
   const authGuard = useAuthGuard()
-  const { printers, selectedPrinterId, options, uploads } = state
+  const printers = useAppStateSelector((state) => state.printers)
+  const selectedPrinterId = useAppStateSelector((state) => state.selectedPrinterId)
+  const tokenValue = useAppStateSelector((state) => state.token)
   const abortRef = useRef<AbortController | null>(null)
   // 请求代次：强制刷新（?refresh=true）与周期轮询可能同时在途，旧响应不能
   // 覆盖新结果，否则刚刷到的新打印机/选项会被 10 秒缓存里的旧快照盖掉。
@@ -148,7 +233,10 @@ export function PrinterPanel() {
       }
       const epoch = currentSessionEpoch()
       const seq = (requestSeqRef.current += 1)
-      dispatch({ type: 'printers/loading' })
+      // 只有首次加载进入 loading；周期轮询不切换状态，避免每 5 秒触发全树重渲染。
+      if (printers.status === 'idle') {
+        dispatch({ type: 'printers/loading' })
+      }
       try {
         await load(signal, false, epoch, seq)
       } catch (error) {
@@ -165,7 +253,7 @@ export function PrinterPanel() {
         throw error
       }
     },
-    { intervalMs: 5000, enabled: state.token !== '' },
+    { intervalMs: 5000, enabled: tokenValue !== '' },
   )
 
   async function handleManualRefresh(): Promise<void> {
@@ -210,42 +298,6 @@ export function PrinterPanel() {
   }
 
   const selected = printers.items.find((printer) => printer.id === selectedPrinterId) ?? null
-  const readyItems = uploads.items.flatMap((item) =>
-    item.result === null ? [] : [{ item, result: item.result }],
-  )
-  const uploading = uploads.items.some(
-    (item) => item.phase === 'uploading' || item.phase === 'converting' || item.phase === 'queued',
-  )
-  const notReady = uploads.items.filter((item) => item.result === null).length
-  const canPrint =
-    readyItems.length > 0 &&
-    selected !== null &&
-    selected.accepting_jobs &&
-    !uploading &&
-    !state.print.submitting
-
-  function openConfirmation(): void {
-    if (readyItems.length === 0 || selected === null || uploading) {
-      return
-    }
-    const chosen = payloadOptions(selected, options)
-    dispatch({
-      type: 'print/confirm',
-      pending: {
-        // 每个文件一个 CUPS 任务，共享打印机与选项；顺序与列表一致。
-        items: readyItems.map(({ result }) => ({
-          payload: { file_id: result.id, printer_id: selected.id, options: chosen },
-          fileName: result.name,
-        })),
-        printerName: selected.name,
-        summary: summarizeOptions(selected, chosen).map((row) => ({
-          key: row.key,
-          label: row.label,
-          value: row.value,
-        })),
-      },
-    })
-  }
 
   const optionKeys = selected !== null ? sortOptionKeys(Object.keys(selected.options)) : []
 
@@ -382,38 +434,7 @@ export function PrinterPanel() {
               </button>
             ) : null}
 
-            {readyItems.length === 0 ? (
-              <div class="inline-hint">
-                <InfoIcon size={15} />
-                <span>{uploading ? '文档上传/转换中，完成后即可打印' : '请先上传文档'}</span>
-              </div>
-            ) : (
-              <div class="inline-hint">
-                <InfoIcon size={15} />
-                <span>
-                  已就绪 {readyItems.length} 个文档
-                  {notReady > 0 ? `，另有 ${notReady} 个尚未上传或转换` : ''}
-                  {readyItems.length > 1 ? '，将按列表顺序提交多个任务' : ''}
-                </span>
-              </div>
-            )}
-
-            {selected !== null && !selected.accepting_jobs ? (
-              <div class="inline-error" role="alert">
-                <AlertIcon size={16} />
-                <span>该打印机不接收新任务，请在 CUPS 中恢复</span>
-              </div>
-            ) : null}
-
-            <button
-              type="button"
-              class="primary printer-panel__submit"
-              disabled={!canPrint}
-              onClick={openConfirmation}
-            >
-              <SendIcon size={16} />
-              {readyItems.length > 1 ? `提交打印（${readyItems.length}）` : '提交打印'}
-            </button>
+            <PrintActions selected={selected} />
           </>
         ) : null}
       </div>

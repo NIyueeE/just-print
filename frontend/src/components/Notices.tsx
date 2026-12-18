@@ -1,6 +1,6 @@
 import { useEffect } from 'preact/hooks'
 import { AlertIcon, CheckIcon, InfoIcon, XIcon } from '../icons'
-import { useAppDispatch, useAppState, type Notice } from '../state'
+import { useAppDispatch, useAppStateSelector, type Notice } from '../state'
 import './Notices.css'
 
 /** 成功/信息提示自动消失；错误必须由用户显式关闭。 */
@@ -50,7 +50,7 @@ function NoticeItem({ notice }: { notice: Notice }) {
 }
 
 export function Notices() {
-  const { notices } = useAppState()
+  const notices = useAppStateSelector((state) => state.notices)
   if (notices.length === 0) {
     return null
   }
