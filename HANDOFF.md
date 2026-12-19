@@ -16,51 +16,38 @@ something the next session needs to know.
 - Tests: `just test` (cargo-nextest when installed, otherwise cargo test);
   `just verify` adds the frontend and entrypoint checks.
 
-## Current state (2026-12-18)
+## Current state (2026-12-19)
 
-- The project was migrated onto the `rust-agents-template` process:
-  - `githooks/` replaces the old `.githooks/` and the old gate-light /
-    gate-heavy scripts.
-  - CI and release use `.github/actions/rust-setup` and
-    `.github/actions/rust-gates`; CI keeps the docs-only path and the
-    always-present `full check chain` required gate.
-  - Releases are tag-driven and draft-first. Notes come from `CHANGELOG.md`;
-    the release publishes the GHCR image, a CycloneDX SBOM, an image digest
-    file and build attestations. There are no binary archives: the image is
-    the only deliverable.
-  - Docs follow the template layout: README pair, `docs/checks`,
-    `lint-policy`, `release`, `structure` and the product docs are bilingual
-    pairs. `docs/releases/` was removed; `CHANGELOG.md` now carries the release
-    history.
-  - Frontend linting was raised to the backend's strictness: TypeScript
-    `strict` + `noUncheckedIndexedAccess`, and type-aware ESLint
-    `strictTypeChecked` + `stylisticTypeChecked` with `jsx-a11y` strict.
-- Released baseline: `v0.6.0` (2026-12-18), containing the template migration,
-  the `CUPS-PDF` copies fix and the frontend state-performance work.
-  `## [Unreleased]` is empty.
-- v0.6.0 highlights:
-  - The `CUPS-PDF` debug PPD is marked `*cupsManualCopies: True` so CUPS
-    2.4.10 / cups-filters 1.28.x `pdftopdf` generates requested copies (the
-    `cups-pdf` backend ignores `argv[4]`); covered by entrypoint tests and a
-    smoke assertion for `copies=2`.
-  - Frontend state uses a selector-based store instead of whole-tree context
-    subscriptions; unchanged poll results preserve state identity, option
-    fields subscribe only to their own value, upload progress only re-renders
-    the uploader/actions, and the touch-device top bar skips backdrop blur.
-    Preact remains the framework (render fan-out, not browser framework
-    overhead, caused the lag).
-- The release commit passed `just check` and `just tag-check`; `just image`
-  built the full runtime image and passed `scripts/smoke.sh` end to end on the
-  local Podman daemon.
-- `v0.6.0` is published:
-  - tag `v0.6.0` points at `abe991b58ca4c60d3c5b7a9eb1cd050bcc2ffb13`
-    (the release state plus the workflow fix below);
-  - release workflow run `50219036812` passed checks, SBOM, image smoke/scan,
-    GHCR push, attestations and publish; the public release is
-    <https://github.com/NIyueeE/just-print/releases/tag/v0.6.0> and carries
-    `sbom.cdx.json` and `image-digest.txt`;
-  - GHCR `ghcr.io/niyuee/just-print` is public and has `v0.6.0` and `latest`;
-  - CI run `50218944579` passed for the tagged commit.
+- Release state: `v0.7.0` is being prepared from the current commits; the
+  release commit contains the version bump, the dated `CHANGELOG.md` section
+  and this handoff state. `v0.6.0` remains the previously published baseline
+  (tag `abe991b58ca4c60d3c5b7a9eb1cd050bcc2ffb13`, release workflow run
+  `50219036812`, GHCR `v0.6.0` and `latest` at that time).
+- v0.7.0 changes:
+  - Access hardening: tokens are validated at startup (at least 32 visible
+    ASCII characters, no internal whitespace, distinct values, fail-closed).
+    `JUST_PRINT_PREVIOUS_TOKEN` provides full-access rotation overlap and
+    `JUST_PRINT_READ_TOKEN` allows only `GET`/`HEAD` under `/api`.
+    `GET /api/auth` reports `full` or `read`; unauthorized responses carry
+    `WWW-Authenticate: Bearer`; scope violations return `403 forbidden`.
+  - Failed authentication is throttled per peer IP (20 failures per 60-second
+    window, then `429 too_many_requests` + `Retry-After`; valid tokens bypass
+    and reset the counter), logged with request id/method/route/peer/reason
+    (never the token), and counted in `auth_failures`; scope denials count in
+    `authz_failures`. `/readyz` caches its CUPS result for up to 1 second.
+  - Frontend interaction improvements: in-place numeric option validation;
+    confirmation dialogs for file removal, job cancellation and clearing
+    finished jobs; cancel-in-flight state; preview close/retry (close aborts
+    the fetch); upload-cancel feedback; explicit printer-list loading state;
+    toast auto-dismiss paused on hover/focus; token-gate focus/min-length
+    guidance; skip link; before-unload prompt for pending uploads or a print
+    submission in progress.
+  - Deployment examples and README quick starts bind to `127.0.0.1:8080`;
+    docs require a TLS reverse proxy before external exposure.
+- Validation before tagging: `just verify` and `just check` passed on this
+  state (`just check` includes the local pre-commit and pre-push gates).
+- After pushing the tag, record the release workflow run, release URL, GHCR
+  tags and CI result here (same pattern as the v0.6.0 record).
 
 ## Decision log (why things are the way they are)
 
@@ -97,6 +84,24 @@ something the next session needs to know.
   `release.yml` logs in with the job token before `push-to-registry: true`.
   The first v0.6.0 tag push failed at that step and was re-cut once after the
   fix, with no public release published before the retry.
+- Access-token policy: `JUST_PRINT_TOKEN` is the required full-access token;
+  `JUST_PRINT_PREVIOUS_TOKEN` is the rotation overlap and `JUST_PRINT_READ_TOKEN`
+  is GET/HEAD-only under `/api` (never `/mcp`). All three are validated as at
+  least 32 visible ASCII characters, distinct, with leading/trailing whitespace
+  trimmed. Weak placeholders such as `test-token` are intentionally rejected
+  only by `Config::from_env`; test constructors build `Config` directly.
+- Failed-auth throttling uses the peer address from axum `ConnectInfo`; behind
+  a reverse proxy all clients share the proxy's bucket, but a valid token still
+  bypasses the throttle and resets the counter. The throttle is bounded to
+  1024 tracked peers and windows expire after 60 seconds.
+- `/readyz` is unauthenticated, so its CUPS result is cached for up to 1 second
+  (cache hits increment `readiness_cache_hits`); `ready_timeout` still bounds
+  each real probe.
+- Frontend destructive actions use the existing `ConfirmDialog` rather than
+  browser confirm; clearing finished jobs is local-list-only and the dialog
+  states that CUPS history is unaffected. `beforeunload` is active only while
+  an upload is queued/uploading/converting, a selected file is unuploaded, or a
+  print submission is in progress.
 
 ## Open threads
 
