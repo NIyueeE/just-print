@@ -44,6 +44,8 @@ pub const DEFAULT_UPLOAD_SLOTS: usize = 4;
 pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_mins(5);
 /// 就绪探针查询 CUPS 的超时；必须短于容器健康检查的超时。
 pub const DEFAULT_READY_TIMEOUT: Duration = Duration::from_secs(3);
+/// 准入令牌的最小长度（可见 ASCII 字符）。
+pub const MIN_TOKEN_LEN: usize = 32;
 
 /// 应用配置。
 #[derive(Debug, Clone)]
@@ -54,6 +56,10 @@ pub struct Config {
     pub web_dir: PathBuf,
     /// `Bearer` 准入令牌（已校验非空）。
     pub token: Arc<str>,
+    /// 轮换期仍可用的上一个完整权限令牌。
+    pub previous_token: Option<Arc<str>>,
+    /// 只允许读取 `/api` GET 接口的只读令牌。
+    pub read_token: Option<Arc<str>>,
     /// CUPS 服务地址（`host:port`）。
     pub cups_server: String,
     /// CUPS 服务 scheme（`ipp` / `ipps`）。
@@ -93,18 +99,18 @@ pub struct Config {
 }
 
 impl Config {
-    /// 从环境变量加载配置；令牌缺失或为空时拒绝启动（fail-closed）。
+    /// 从环境变量加载配置；令牌缺失、为空、过短或含不可见字符时拒绝启动
+    /// （fail-closed）。`JUST_PRINT_PREVIOUS_TOKEN` 与 `JUST_PRINT_READ_TOKEN`
+    /// 可选，但必须与主令牌不同且满足同样的强度要求。
     ///
     /// # Errors
     ///
     /// 令牌缺失/为空、地址或 CUPS URI 不合法、数值型环境变量无法解析时返回
     /// [`ConfigError`]。
     pub fn from_env() -> Result<Self, ConfigError> {
-        let token = env::var("JUST_PRINT_TOKEN").map_err(|_| ConfigError::MissingToken)?;
-        let token = token.trim();
-        if token.is_empty() {
-            return Err(ConfigError::MissingToken);
-        }
+        let token = required_token("JUST_PRINT_TOKEN")?;
+        let previous_token = optional_token("JUST_PRINT_PREVIOUS_TOKEN")?;
+        let read_token = optional_token("JUST_PRINT_READ_TOKEN")?;
         let addr = env::var("JUST_PRINT_ADDR")
             .unwrap_or_else(|_| DEFAULT_ADDR.to_string())
             .parse::<SocketAddr>()
@@ -125,7 +131,9 @@ impl Config {
         let config = Self {
             addr,
             web_dir,
-            token: Arc::from(token),
+            token,
+            previous_token,
+            read_token,
             cups_server,
             cups_scheme,
             max_upload_bytes: env_usize("JUST_PRINT_MAX_UPLOAD_BYTES", DEFAULT_MAX_UPLOAD_BYTES)?,
@@ -173,6 +181,11 @@ impl Config {
     /// 校验相互依赖的限额。配置可单独调整时，错误的组合会破坏
     /// 幂等或清理语义，必须在启动时 fail-closed。
     fn validate_consistency(&self) -> Result<(), ConfigError> {
+        ensure_distinct_tokens(
+            &self.token,
+            self.previous_token.as_deref(),
+            self.read_token.as_deref(),
+        )?;
         // 一次 Print-Job 最多经历打印查找、提交、响应丢失后的对账三次 IPP；
         // 幂等条目若比这个窗口还短，重试会被当成一次新提交而重复出纸。
         let submission_window = self.ipp_timeout.saturating_mul(3);
@@ -196,6 +209,57 @@ impl Config {
         }
         Ok(())
     }
+}
+
+fn required_token(key: &str) -> Result<Arc<str>, ConfigError> {
+    let raw = env::var(key).map_err(|_| ConfigError::MissingToken)?;
+    let token = raw.trim();
+    if token.is_empty() {
+        return Err(ConfigError::MissingToken);
+    }
+    validate_token(key, token)
+}
+
+fn optional_token(key: &str) -> Result<Option<Arc<str>>, ConfigError> {
+    let Ok(raw) = env::var(key) else {
+        return Ok(None);
+    };
+    let token = raw.trim();
+    if token.is_empty() {
+        return Ok(None);
+    }
+    validate_token(key, token).map(Some)
+}
+
+fn validate_token(key: &str, token: &str) -> Result<Arc<str>, ConfigError> {
+    if token.chars().count() < MIN_TOKEN_LEN {
+        return Err(ConfigError::WeakToken {
+            key: key.to_string(),
+            min: MIN_TOKEN_LEN,
+        });
+    }
+    if !token.chars().all(|ch| ch.is_ascii_graphic()) {
+        return Err(ConfigError::InvalidTokenCharacter {
+            key: key.to_string(),
+        });
+    }
+    Ok(Arc::from(token))
+}
+
+fn ensure_distinct_tokens(
+    token: &str,
+    previous: Option<&str>,
+    read: Option<&str>,
+) -> Result<(), ConfigError> {
+    let duplicates = previous.is_some_and(|previous| previous == token)
+        || read.is_some_and(|read| read == token || previous.is_some_and(|prev| prev == read));
+    if duplicates {
+        return Err(ConfigError::InvalidCombination(
+            "JUST_PRINT_TOKEN、JUST_PRINT_PREVIOUS_TOKEN 与 JUST_PRINT_READ_TOKEN 必须互不相同"
+                .to_string(),
+        ));
+    }
+    Ok(())
 }
 
 fn env_u64(key: &str, default: u64) -> Result<u64, ConfigError> {
@@ -320,6 +384,20 @@ pub enum ConfigError {
     /// 令牌未配置或为空。
     #[error("JUST_PRINT_TOKEN 未配置或为空，服务按 fail-closed 拒绝启动")]
     MissingToken,
+    /// 令牌长度不足。
+    #[error("{key} 过短：至少需要 {min} 个可见 ASCII 字符")]
+    WeakToken {
+        /// 环境变量名。
+        key: String,
+        /// 最小长度。
+        min: usize,
+    },
+    /// 令牌包含空白或控制字符。
+    #[error("{key} 只能包含可见 ASCII 字符（不能含空白或控制字符）")]
+    InvalidTokenCharacter {
+        /// 环境变量名。
+        key: String,
+    },
     /// 监听地址不合法。
     #[error("JUST_PRINT_ADDR 不是合法的 SocketAddr: {0}")]
     InvalidAddr(String),
@@ -365,6 +443,8 @@ mod tests {
                 .unwrap_or_else(|_| std::net::SocketAddr::from(([127, 0, 0, 1], 8080))),
             web_dir: std::path::PathBuf::from("/tmp"),
             token: Arc::from("token"),
+            previous_token: None,
+            read_token: None,
             cups_server,
             cups_scheme,
             max_upload_bytes: DEFAULT_MAX_UPLOAD_BYTES,
@@ -402,6 +482,28 @@ mod tests {
         let mut tiny_temp = config;
         tiny_temp.max_temp_bytes = 1;
         assert!(tiny_temp.validate_consistency().is_err());
+    }
+
+    #[test]
+    fn validates_access_token_strength_and_characters() {
+        assert!(super::validate_token("JUST_PRINT_TOKEN", "a".repeat(31).as_str()).is_err());
+        assert!(super::validate_token("JUST_PRINT_TOKEN", "a".repeat(32).as_str()).is_ok());
+        assert!(
+            super::validate_token("JUST_PRINT_TOKEN", "has space inside token value 1234").is_err()
+        );
+        assert!(super::validate_token("JUST_PRINT_TOKEN", "é".repeat(32).as_str()).is_err());
+    }
+
+    #[test]
+    fn rejects_duplicate_access_tokens() {
+        let mut config = base_config();
+        config.token = Arc::from("a".repeat(32));
+        config.previous_token = Some(Arc::from("a".repeat(32)));
+        assert!(config.validate_consistency().is_err());
+
+        let mut config = base_config();
+        config.read_token = Some(Arc::from(config.token.as_ref()));
+        assert!(config.validate_consistency().is_err());
     }
 
     #[test]

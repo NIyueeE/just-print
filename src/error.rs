@@ -12,6 +12,12 @@ pub enum AppError {
     /// 缺少或错误的 `Bearer` 令牌。
     #[error("未提供或错误的访问令牌")]
     Unauthorized,
+    /// 令牌有效，但没有该操作的权限（例如只读令牌执行写操作）。
+    #[error("当前访问令牌没有执行该操作的权限")]
+    Forbidden,
+    /// 认证失败次数过多，暂时限流。
+    #[error("认证失败次数过多，请 {0} 秒后重试")]
+    TooManyRequests(u64),
     /// 请求体/参数不合法。
     #[error("{0}")]
     BadRequest(String),
@@ -87,6 +93,8 @@ impl AppError {
     fn status(&self) -> StatusCode {
         match self {
             Self::Unauthorized | Self::InvalidTicket => StatusCode::UNAUTHORIZED,
+            Self::Forbidden => StatusCode::FORBIDDEN,
+            Self::TooManyRequests(_) => StatusCode::TOO_MANY_REQUESTS,
             Self::BadRequest(_) | Self::InvalidControls(_) => StatusCode::BAD_REQUEST,
             Self::FileNotFound | Self::JobNotFound | Self::PrinterNotFound | Self::NotFound => {
                 StatusCode::NOT_FOUND
@@ -108,6 +116,8 @@ impl AppError {
     fn code(&self) -> &'static str {
         match self {
             Self::Unauthorized => "unauthorized",
+            Self::Forbidden => "forbidden",
+            Self::TooManyRequests(_) => "too_many_requests",
             Self::InvalidTicket => "invalid_ticket",
             Self::BadRequest(_) => "bad_request",
             Self::FileNotFound | Self::JobNotFound | Self::PrinterNotFound | Self::NotFound => {
@@ -133,6 +143,7 @@ impl AppError {
             Self::ServiceUnavailable(_)
             | Self::GatewayTimeout(_)
             | Self::IdempotencyConflict(_) => Some(1),
+            Self::TooManyRequests(seconds) => Some(*seconds),
             _ => None,
         }
     }
@@ -144,6 +155,13 @@ impl IntoResponse for AppError {
         let retry_after = self.retry_after();
         let body = json!({ "error": { "code": self.code(), "message": self.to_string() } });
         let mut response = (status, Json(body)).into_response();
+        if matches!(self, Self::Unauthorized)
+            && let Ok(value) = HeaderValue::from_str("Bearer")
+        {
+            response
+                .headers_mut()
+                .insert(header::WWW_AUTHENTICATE, value);
+        }
         if let Some(seconds) = retry_after
             && let Ok(value) = HeaderValue::from_str(&seconds.to_string())
         {

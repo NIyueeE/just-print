@@ -14,15 +14,20 @@ The image is pulled from GitHub Container Registry:
 ```bash
 export JUST_PRINT_TOKEN="$(openssl rand -hex 32)"
 
-docker run -d --name just-print -p 8080:8080 --stop-timeout 45 \
+docker run -d --name just-print -p 127.0.0.1:8080:8080 --stop-timeout 45 \
   -e JUST_PRINT_TOKEN="$JUST_PRINT_TOKEN" \
   ghcr.io/niyueee/just-print:latest
 ```
 
+These examples publish to loopback only. Front the service with a TLS reverse
+proxy before exposing it beyond the host (see [TLS and access control](#tls-and-access-control)).
+For direct LAN access without a proxy, bind `0.0.0.0:8080` explicitly and
+firewall it to trusted clients; plain HTTP must not cross an untrusted network.
+
 To use a USB printer, map the USB device directory into the container:
 
 ```bash
-docker run -d --name just-print -p 8080:8080 \
+docker run -d --name just-print -p 127.0.0.1:8080:8080 \
   --device /dev/bus/usb:/dev/bus/usb \
   --device /dev/usb:/dev/usb \
   -e JUST_PRINT_TOKEN="$JUST_PRINT_TOKEN" \
@@ -69,20 +74,30 @@ redundant.
 > rewritten). `EnvironmentFile` is read literally. Generate the token with
 > `openssl rand -hex 32`.
 
+Every token (primary, rotation and read-only) must be at least 32 visible ASCII
+characters with no internal whitespace; leading/trailing whitespace is trimmed.
+The three values must be distinct, and the service refuses to start when the
+required primary token is missing or any configured token fails validation.
+Use `JUST_PRINT_PREVIOUS_TOKEN` while rotating clients between tokens, and
+`JUST_PRINT_READ_TOKEN` for monitoring clients that only need `GET`/`HEAD`
+under `/api` (for example Prometheus scraping `/api/metrics`).
+
 Minimal working Quadlet example:
 
 ```ini
 [Container]
 Image=ghcr.io/niyueee/just-print:latest
-PublishPort=8080:8080
+PublishPort=127.0.0.1:8080:8080
 EnvironmentFile=/etc/just-print/just-print.env   # only JUST_PRINT_TOKEN
 Tmpfs=/tmp
 ```
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `JUST_PRINT_TOKEN` | none | Access token; use at least 32 random bytes. The service refuses to start when unset or empty (fail-closed) |
-| `JUST_PRINT_ADDR` | `0.0.0.0:8080` | Backend listen address; TLS is terminated by a cloud load balancer / Ingress / reverse proxy |
+| `JUST_PRINT_TOKEN` | none | Required full-access token; at least 32 visible ASCII characters (no internal whitespace). Use at least 32 random bytes; the service refuses to start when unset or invalid (fail-closed) |
+| `JUST_PRINT_PREVIOUS_TOKEN` | empty | Optional full-access token accepted during rotation; same strength and character rules, must differ from the primary token |
+| `JUST_PRINT_READ_TOKEN` | empty | Optional read-only token: only `GET`/`HEAD` under `/api` (not `/mcp`); same strength and character rules, must differ from the other tokens |
+| `JUST_PRINT_ADDR` | `0.0.0.0:8080` | Backend listen address; keep the published port on loopback and terminate TLS at a cloud load balancer / Ingress / reverse proxy |
 | `JUST_PRINT_WEB_DIR` | `/usr/share/just-print/web` | Static frontend directory (bundled in the image) |
 | `JUST_PRINT_CUPS_URI` | `http://127.0.0.1:631` | CUPS address; `https://` uses IPPS |
 | `JUST_PRINT_CUPS_PDF` | `0` | Set to `1` to let the entrypoint add the `CUPS-PDF` debug printer |
@@ -123,6 +138,9 @@ start when they do not hold:
   intermediate files still being converted.
 - `JUST_PRINT_MAX_TEMP_BYTES` must not be smaller than
   `JUST_PRINT_MAX_UPLOAD_BYTES`.
+- `JUST_PRINT_PREVIOUS_TOKEN` and `JUST_PRINT_READ_TOKEN` must satisfy the
+  same minimum-length/visible-ASCII rules as `JUST_PRINT_TOKEN` and must be
+  distinct from the primary token and from each other.
 
 The orchestrator/container runtime stop grace period should exceed
 `JUST_PRINT_SHUTDOWN_TIMEOUT_SECS` (default 30 seconds). Docker uses
@@ -308,24 +326,44 @@ adjacent pages in `/var/log/cups/error_log` inside the container.
 
 - `GET /healthz`: process liveness probe, used by the container `HEALTHCHECK`.
 - `GET /readyz`: readiness probe that actually queries CUPS; suitable for
-  Ingress/Kubernetes readiness.
+  Ingress/Kubernetes readiness. Results are cached for up to 1 second so
+  unauthenticated probe bursts do not repeatedly query CUPS.
 - `GET /api/metrics`: Prometheus text metrics (requires the Bearer token; set
   `authorization: { credentials: <token> }` on the scraper).
 - Logs are structured `tracing` output; every request carries a `request_id`,
-  and print submissions write an audit log.
+  authentication failures are logged with method, route, peer address and
+  reason (never the token), and print submissions write an audit log.
 
 ## TLS and access control
 
 - The backend serves plain HTTP; certificates terminate at a cloud gateway
   (ALB / Ingress / Caddy / nginx, and so on), which forwards to the published
   port 8080.
+- The Compose, Quadlet and README examples publish the port on
+  `127.0.0.1` only. A minimal Caddy front is:
+
+  ```caddyfile
+  print.example.com {
+    reverse_proxy 127.0.0.1:8080
+  }
+  ```
+
+  Change the binding to `0.0.0.0` only when a proxy or firewall already
+  protects the port.
 - When MCP is used behind a reverse proxy, set
   `JUST_PRINT_PUBLIC_BASE_URL=https://<public domain>`. MCP does not trust the
   spoofable `X-Forwarded-Proto`; without the setting it generates only
   `http://` URLs.
-- Except for health checks, `/api/*` requests must carry
-  `Authorization: Bearer <token>` (constant-time comparison). No cookies or
-  sessions are used, so there is no CSRF surface.
+- Except for health checks, `/api/*` and `/mcp` requests must carry
+  `Authorization: Bearer <token>` (constant-time comparison against every
+  configured token). `JUST_PRINT_READ_TOKEN` is limited to `GET`/`HEAD` under
+  `/api`; writes and `/mcp` return `403 forbidden`. `GET /api/auth` reports the
+  presented token's scope. No cookies or sessions are used, so there is no
+  CSRF surface.
+- Failed authentication attempts are throttled per peer IP: after 20 failures
+  in 60 seconds, further failed attempts return `429 too_many_requests` with
+  `Retry-After`. A valid token is still accepted during the window and resets
+  that peer's failure count.
 - CUPS listens only on `127.0.0.1:631` inside the container and is not exposed.
 
 ## USB device passthrough

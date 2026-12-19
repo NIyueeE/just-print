@@ -27,14 +27,14 @@ just-print/
 │   ├── main.rs           # entry: config, state, background cleanup, HTTP server
 │   ├── api/              # Web API
 │   │   ├── mod.rs        # router assembly, security headers
-│   │   ├── auth.rs       # constant-time Bearer check
+│   │   ├── auth.rs       # multi-token constant-time Bearer check, scopes, auth logs
 │   │   ├── middleware.rs # request id/tracing span, metrics, timeout
 │   │   ├── files.rs      # streaming upload, PDF preview, delete
 │   │   ├── formats.rs    # supported extensions (single source for UI and API)
 │   │   ├── printers.rs   # printers and option catalog
 │   │   ├── print.rs      # idempotent print submission + failure reconciliation
 │   │   ├── jobs.rs       # job list/query/cancel
-│   │   └── health.rs     # /healthz, /readyz, /api/metrics
+│   │   └── health.rs     # /healthz, cached /readyz, /api/metrics
 │   ├── cups/             # CUPS integration (standard IPP over HTTP)
 │   │   ├── mod.rs        # CupsClient: enumerate/options/submit/query/cancel + caches
 │   │   └── options.rs    # extract IPP option catalog and encode job attributes
@@ -43,6 +43,7 @@ just-print/
 │   │   ├── backend.rs    # tools call the /api routes internally + error mapping
 │   │   └── tools.rs      # seven atomic tools
 │   ├── config.rs         # environment config and fail-closed validation
+│   ├── auth_throttle.rs  # per-peer failed-auth window limiter (429 + Retry-After)
 │   ├── conversion.rs     # LibreOffice document-to-PDF conversion
 │   ├── idempotency.rs    # Idempotency-Key store
 │   ├── jobs.rs           # application-level job registry
@@ -191,24 +192,38 @@ just-print/
   `x-request-id` (propagated when supplied) and a tracing span carrying that
   id; print submissions write an audit log (request id, job id, printer,
   filename, options).
+- Authentication failures log request id, method, route, peer address and
+  reason (never the token) and increment `auth_failures` by route/reason;
+  authorization denials increment `authz_failures`.
 - `/api/metrics` exposes Prometheus metrics: HTTP/MCP request counts and
   latency histograms, IPP operation counts, readiness probe results,
   upload/conversion/print outcome counts, upload file count and bytes, job
   registry entries, MCP device cache size, live ticket count and in-flight
-  print submissions.
+  print submissions, authentication failures/denials and readiness cache hits.
 - `/healthz` is the liveness probe; `/readyz` actually queries CUPS.
 
 ## Security design
 
-- Access relies only on the shared token `JUST_PRINT_TOKEN` (constant-time
-  comparison, case-insensitive scheme); no sessions or cookies.
+- Access uses `JUST_PRINT_TOKEN` (full access), an optional
+  `JUST_PRINT_PREVIOUS_TOKEN` for zero-downtime rotation, and an optional
+  read-only `JUST_PRINT_READ_TOKEN` limited to `GET`/`HEAD` under `/api`. All
+  tokens require at least 32 visible ASCII characters and must be distinct;
+  startup is fail-closed on missing, weak or duplicate tokens. Bearer
+  comparison is constant-time per configured token and the scheme is
+  case-insensitive; no sessions or cookies.
+- A missing or wrong token returns `401` with `WWW-Authenticate: Bearer`; a
+  valid token without the required scope returns `403 forbidden` (the MCP
+  endpoint requires full scope).
+- Failed authentication attempts are throttled per peer IP: 20 failures per
+  60-second window, then `429 too_many_requests` with `Retry-After`. Valid
+  tokens remain accepted during the window and reset the failure count.
 - The frontend keeps the token in `sessionStorage`, never in the URL; PDF
   previews use blob URLs so the token never enters a query string.
 - Every response carries `nosniff`, `Referrer-Policy: no-referrer`,
   `X-Frame-Options: DENY` and CSP; `/api` responses are `no-store`.
 - File ids use CSPRNG (UUID v4).
-- Transport security is handled by the cloud gateway / reverse proxy; the
-  backend serves plain HTTP.
+- Transport security is handled by a TLS reverse proxy; the backend serves
+  plain HTTP and the deployment examples publish the port on loopback only.
 - Strict lints: `unsafe_code`, `panic`, `unwrap_used` and `indexing_slicing`
   are denied, clippy `pedantic` is fully denied, and `missing_docs` is denied.
 

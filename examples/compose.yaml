@@ -14,7 +14,8 @@ services:
     # 后端最多等待 30 秒让在途打印提交完成对账，留出容器停止余量。
     stop_grace_period: 45s
     ports:
-      - "${JUST_PRINT_HTTP_PORT:-8080}:8080"
+      # 默认只绑定宿主机回环；对外请在前面加 TLS 反向代理，再把地址改为 0.0.0.0。
+      - "127.0.0.1:${JUST_PRINT_HTTP_PORT:-8080}:8080"
     environment:
       # 必填：准入令牌；未设置时为空值，后端 fail-closed 拒绝启动。
       JUST_PRINT_TOKEN: "${JUST_PRINT_TOKEN}"

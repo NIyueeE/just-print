@@ -83,7 +83,7 @@ pub async fn track(State(state): State<Arc<AppState>>, request: Request, next: N
 /// 静态文件与 `/api` 下的未知路径都不会落到具名路由上。它们的标签必须固定：
 /// 按原始路径打标签的话，任何人都能靠随机路径在指标注册表里造出无限多条
 /// 时间序列（每条还带 11 个直方图桶），直到进程内存耗尽。
-fn route_label(request: &Request) -> String {
+pub(crate) fn route_label(request: &Request) -> String {
     if let Some(path) = request.extensions().get::<MatchedPath>() {
         return path.as_str().to_string();
     }

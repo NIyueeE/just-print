@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'preact/hooks'
-import { errorMessage, isUnauthorized, storeToken, validateToken } from '../api'
+import { MIN_TOKEN_LENGTH, errorMessage, isUnauthorized, storeToken, validateToken } from '../api'
 import {
   AlertIcon,
   EyeIcon,
@@ -18,15 +18,29 @@ interface TokenGateProps {
   onValid: (token: string) => void
 }
 
+function isVisibleAscii(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index)
+    if (code < 0x21 || code > 0x7e) {
+      return false
+    }
+  }
+  return true
+}
+
 export function TokenGate({ message = null, onValid }: TokenGateProps) {
   const [value, setValue] = useState('')
   const [show, setShow] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const controllerRef = useRef<AbortController | null>(null)
+  const inputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
-    return () => controllerRef.current?.abort()
+    inputRef.current?.focus()
+    return () => {
+      controllerRef.current?.abort()
+    }
   }, [])
 
   async function handleSubmit(event: Event): Promise<void> {
@@ -37,6 +51,14 @@ export function TokenGate({ message = null, onValid }: TokenGateProps) {
     const token = value.trim()
     if (token.length === 0) {
       setError('请输入访问令牌')
+      return
+    }
+    if (token.length < MIN_TOKEN_LENGTH) {
+      setError(`访问令牌至少需要 ${MIN_TOKEN_LENGTH} 个可见 ASCII 字符。`)
+      return
+    }
+    if (!isVisibleAscii(token)) {
+      setError('访问令牌只能包含可见 ASCII 字符，不能含空白或控制字符。')
       return
     }
     controllerRef.current?.abort()
@@ -66,6 +88,7 @@ export function TokenGate({ message = null, onValid }: TokenGateProps) {
   }
 
   const describedBy = [
+    'token-hint',
     ...(message !== null ? ['token-message'] : []),
     ...(error !== null ? ['token-error'] : []),
   ].join(' ')
@@ -98,6 +121,7 @@ export function TokenGate({ message = null, onValid }: TokenGateProps) {
           </label>
           <KeyIcon size={17} className="token-gate__key" />
           <input
+            ref={inputRef}
             id="token-input"
             type={show ? 'text' : 'password'}
             value={value}
@@ -125,6 +149,9 @@ export function TokenGate({ message = null, onValid }: TokenGateProps) {
             {show ? <EyeOffIcon size={17} /> : <EyeIcon size={17} />}
           </button>
         </div>
+        <p class="token-gate__hint" id="token-hint">
+          粘贴服务端配置的访问令牌，至少 {MIN_TOKEN_LENGTH} 个可见 ASCII 字符。
+        </p>
         <button type="submit" class="primary" disabled={busy || value.trim().length === 0}>
           {busy ? (
             <>

@@ -27,14 +27,14 @@ just-print/
 │   ├── main.rs           # 入口：配置、状态、后台清理、HTTP 服务
 │   ├── api/              # Web API
 │   │   ├── mod.rs        # 路由装配、安全响应头
-│   │   ├── auth.rs       # Bearer 常量时间校验
+│   │   ├── auth.rs       # 多令牌常量时间 Bearer 校验、范围与认证日志
 │   │   ├── middleware.rs # 请求 id/追踪 span、指标、请求超时
 │   │   ├── files.rs      # 流式上传、PDF 预览、删除
 │   │   ├── formats.rs    # 支持的扩展名（前后端单一来源）
 │   │   ├── printers.rs   # 打印机与选项目录
 │   │   ├── print.rs      # 幂等打印提交 + 失败对账
 │   │   ├── jobs.rs       # 任务列表/查询/取消
-│   │   └── health.rs     # /healthz、/readyz、/api/metrics
+│   │   └── health.rs     # /healthz、缓存 /readyz、/api/metrics
 │   ├── cups/             # CUPS 集成（标准 IPP over HTTP）
 │   │   ├── mod.rs        # CupsClient：枚举/选项/提交/查询/取消 + 缓存
 │   │   └── options.rs    # 从 IPP 属性提取选项并编码为 job 属性
@@ -43,6 +43,7 @@ just-print/
 │   │   ├── backend.rs    # 工具内部调用 /api 路由 + 错误翻译
 │   │   └── tools.rs      # 七个原子工具
 │   ├── config.rs         # 环境变量配置与 fail-closed 校验
+│   ├── auth_throttle.rs  # 按来源的认证失败窗口限流（429 + Retry-After）
 │   ├── conversion.rs     # LibreOffice 文档转 PDF
 │   ├── idempotency.rs    # Idempotency-Key 存储
 │   ├── jobs.rs           # 应用层任务登记表
@@ -158,21 +159,32 @@ just-print/
 - 每个请求——包括 `/api`、`/mcp`、票据上传与健康检查——都有 `x-request-id`
   （可透传）并建立带该 id 的追踪 span；打印提交写审计日志（请求 id、任务 id、
   打印机、文件名、选项）。
+- 认证失败日志记录请求 id、方法、路由、来源地址和原因（绝不记录令牌），并按
+  路由/原因递增 `auth_failures`；权限不足递增 `authz_failures`。
 - `/api/metrics` 暴露 Prometheus 指标：HTTP/MCP 请求计数与耗时直方图、
   IPP 操作计数、就绪探针结果、上传/转换/打印结果计数、上传文件数与字节数、
-  任务登记数、MCP 设备缓存数、有效票据数与在途打印提交数等。
+  任务登记数、MCP 设备缓存数、有效票据数、在途打印提交数、认证失败/拒绝次数与
+  就绪缓存命中数等。
 - `/healthz` 是存活探针，`/readyz` 会真实查询 CUPS。
 
 ## 安全设计
 
-- 准入仅依赖共享令牌 `JUST_PRINT_TOKEN`（常量时间比较，scheme 大小写不敏感），
-  无会话与 Cookie。
+- 准入使用 `JUST_PRINT_TOKEN`（完整权限）、可选的轮换令牌
+  `JUST_PRINT_PREVIOUS_TOKEN`，以及只允许 `/api` 下 `GET`/`HEAD` 的只读令牌
+  `JUST_PRINT_READ_TOKEN`。所有令牌至少需要 32 个可见 ASCII 字符且互不相同；
+  主令牌缺失、过弱、非法或重复时启动 fail-closed。Bearer 校验对每个已配置令牌
+  做常量时间比较，scheme 大小写不敏感；无会话与 Cookie。
+- 未带令牌或令牌错误返回 `401`（附 `WWW-Authenticate: Bearer`）；令牌有效但权限
+  不足返回 `403 forbidden`（MCP 端点要求完整权限）。
+- 认证失败按来源 IP 限流：60 秒窗口内最多 20 次失败，之后返回
+  `429 too_many_requests` 与 `Retry-After`。窗口内合法令牌仍会被接受，并清零失败
+  计数。
 - 前端令牌存于 `sessionStorage`，不写入 URL；PDF 预览用 blob URL，避免把令牌
   放进查询串。
 - 所有响应带 `nosniff`、`Referrer-Policy: no-referrer`、`X-Frame-Options: DENY`
   与 CSP；`/api` 响应 `no-store`。
 - 文件 id 使用 CSPRNG（UUID v4）。
-- 传输安全由云网关 / 反向代理负责；后端仅提供 HTTP。
+- 传输安全由 TLS 反向代理负责；后端仅提供 HTTP，部署示例默认只发布到回环地址。
 - 严格 lint：`unsafe_code`、`panic`、`unwrap_used`、`indexing_slicing` 均 deny，
   clippy 全量 pedantic deny，`missing_docs` deny。
 

@@ -22,7 +22,8 @@ Image=ghcr.io/niyueee/just-print:latest
 # 生产环境建议固定版本，避免 :latest 静默跨越破坏性变更：
 # Image=ghcr.io/niyueee/just-print:v0.3.4
 ContainerName=just-print
-PublishPort=8080:8080
+# 只绑定回环；对外请在前端加 TLS 反向代理，再改为 0.0.0.0:8080:8080。
+PublishPort=127.0.0.1:8080:8080
 
 # 令牌放在 600 权限的 EnvironmentFile 中（内容形如 JUST_PRINT_TOKEN=<openssl rand -hex 32>）。
 # 不要直接写 Environment=JUST_PRINT_TOKEN=...：会被 systemctl show / podman inspect 看到，

@@ -162,8 +162,11 @@ Tool errors carry the server error code and a self-correcting hint:
 
 ## Security
 
-- The endpoint shares the same Bearer token as `/api`; authentication happens
-  before entering MCP.
+- The endpoint uses the same Bearer tokens as `/api` but requires full access:
+  `JUST_PRINT_TOKEN` or the optional rotation token
+  `JUST_PRINT_PREVIOUS_TOKEN`. The read-only `JUST_PRINT_READ_TOKEN` returns
+  `403 forbidden`. Authentication happens before entering MCP; failed
+  authentication attempts are logged and throttled per peer IP.
 - The device is selected by the `X-Just-Print-Device` header; each connection
   operates only on that device, and `cancel_job` / `get_job` also verify the
   device prefix of `job_id`.
@@ -173,8 +176,8 @@ Tool errors carry the server error code and a self-correcting hint:
 - The service enables no CORS, so cross-site requests cannot obtain the token;
   the MCP endpoint therefore has no extra Origin allowlist (reverse-proxy
   domains vary, and an allowlist is easy to misconfigure).
-- MCP and the web UI share one token; keep the service on an internal network
-  or behind a TLS gateway.
+- MCP and the web UI share full-access tokens; keep the service on an internal
+  network or behind a TLS gateway, and publish the backend port on loopback.
 
 ## Limits
 

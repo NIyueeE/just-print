@@ -9,9 +9,14 @@
 `/mcp` 是 MCP 端点，仍然要求同一个 Bearer 令牌，外加设备请求头（见 [MCP 接入](mcp.zh.md)）。
 
 除 `/healthz`、`/readyz` 与静态前端外，所有接口都在 `/api` 前缀下，并且必须携带
-`Authorization: Bearer <token>`（`JUST_PRINT_TOKEN`）。未带令牌或令牌错误返回
-`401`；令牌未配置时服务拒绝启动（fail-closed）。`/api` 下不存在的路径返回统一的
-`404 not_found` JSON 信封（不会落入前端静态页面）。
+`Authorization: Bearer <token>`（`JUST_PRINT_TOKEN` 为完整权限令牌）。
+`JUST_PRINT_PREVIOUS_TOKEN` 在轮换期同样拥有完整权限；`JUST_PRINT_READ_TOKEN`
+只允许 `/api` 下的 `GET`/`HEAD`。所有令牌都至少需要 32 个可见 ASCII 字符且互不
+相同；主令牌缺失或任意已配置令牌不合法时服务拒绝启动（fail-closed）。未带令牌或
+令牌错误返回 `401`（附 `WWW-Authenticate: Bearer`）；令牌有效但权限不足返回
+`403 forbidden`。同一来源 IP 在 60 秒内认证失败达到 20 次后，后续失败请求返回
+`429 too_many_requests` 与 `Retry-After`；窗口内合法令牌仍会被接受。`/api` 下
+不存在的路径返回统一的 `404 not_found` JSON 信封（不会落入前端静态页面）。
 
 所有 `/api`、`/mcp` 与 `/uploads/{ticket}` 响应带 `Cache-Control: no-store`；
 所有响应带 `X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`、
@@ -37,6 +42,8 @@
 | code | HTTP | 含义 |
 | --- | --- | --- |
 | `unauthorized` | 401 | 缺少或错误的 Bearer 令牌 |
+| `forbidden` | 403 | 令牌有效但权限不足（例如只读令牌执行写操作或访问 MCP） |
+| `too_many_requests` | 429 | 同一来源认证失败次数过多；附 `Retry-After` |
 | `invalid_ticket` | 401 | 上传票据无效、已过期或已被使用 |
 | `bad_request` | 400 | 请求体/参数不合法 |
 | `not_found` | 404 | 文件、打印机或任务不存在 |
@@ -56,8 +63,10 @@
 
 - `GET /healthz` — 进程存活探针，始终返回 `200 ok`（不依赖 CUPS）。
 - `GET /readyz` — 就绪探针，通过 IPP 查询 CUPS；成功 `200 ready`，失败
-  `503 cups unavailable`。
+  `503 cups unavailable`。结果最多缓存 1 秒，避免未认证探针突发反复查询 CUPS。
 - `GET /api/metrics` — Prometheus 文本格式指标（需要令牌）。
+- `GET /api/auth` — 返回当前令牌的权限范围：`{"scope":"full"}` 或
+  `{"scope":"read"}`。
 
 ## POST /api/files
 
@@ -304,8 +313,9 @@ curl -sS -X POST --data-binary @report.pdf 'http://host:8080/uploads/<ticket>'
 ## /mcp
 
 MCP（Model Context Protocol）端点。需要与 `/api` 相同的
-`Authorization: Bearer` 令牌，外加必填的 `X-Just-Print-Device` 请求头
-（CUPS 队列名）；缺失或非法返回 `400`。同时支持 `2026-07-28`（无状态、逐请求
-`_meta`）与 `2025-11-25`（`initialize` 握手）两个协议版本。
+`Authorization: Bearer` 令牌，但只接受完整权限令牌：只读令牌返回
+`403 forbidden`。同时必需 `X-Just-Print-Device` 请求头（CUPS 队列名）；缺失或
+非法返回 `400`。同时支持 `2026-07-28`（无状态、逐请求 `_meta`）与
+`2025-11-25`（`initialize` 握手）两个协议版本。
 
 工具清单、上传流程与错误码见 [MCP 接入](mcp.zh.md)。

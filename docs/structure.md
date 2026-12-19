@@ -15,6 +15,7 @@
 | `src/jobs.rs` | In-memory job metadata registry |
 | `src/metrics.rs` | Dependency-free Prometheus registry |
 | `src/config.rs` | Environment-variable config and fail-closed validation |
+| `src/auth_throttle.rs` | Per-peer failed-authentication window limiter (`429` + `Retry-After`) |
 | `src/state.rs` | Shared application state and temporary directory |
 | `src/error.rs` | Unified JSON error envelope and CUPS error mapping |
 | `src/ids.rs` | CSPRNG id generator |

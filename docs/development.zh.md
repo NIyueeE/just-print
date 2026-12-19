@@ -153,7 +153,7 @@ cd frontend && bun run dev -- --host 127.0.0.1 --port 5173 --strictPort
   `localhost:8080`(绑定 `0.0.0.0`,避免 `localhost` 解析为 IPv6)。响应
   须与 [api.zh.md](api.zh.md) 契约一致(统一错误信封、`201/202` 状态码、字段名、
   IPP 选项 `kind` 联合类型、`JobView` 字段)。
-- 需要 mock 的端点:`GET /api/formats`、`GET /api/printers`、
+- 需要 mock 的端点:`GET /api/auth`、`GET /api/formats`、`GET /api/printers`、
   `POST /api/files`、`GET /api/files/{id}`、`POST /api/print`(回显
   `Idempotency-Key` 行为)、`GET /api/jobs`、`GET /api/jobs/{id}`、
   `DELETE /api/jobs/{id}`。
@@ -177,7 +177,7 @@ chromium --headless=new --disable-gpu --no-sandbox --hide-scrollbars \
 
 - 令牌存于 `sessionStorage`,键为 `just_print_token`(见
   `frontend/src/api.ts` 的 `TOKEN_STORAGE_KEY`);注入后需 `reload`。登录页会先用
-  `GET /api/printers` 校验令牌,mock 需要让该请求成功。
+  `GET /api/auth` 校验令牌(期望 `{"scope":"full"}`),mock 需要让该请求成功。
 - 上传输入是 `#uploader-file-input`,可访问名称为「选择要打印的文件」,用
   `getByLabel` 或该 id 的 `setInputFiles`;转换完成以预览区出现 PDF iframe
   (`#uploader-preview-frame`)或 `.uploader__preview` 为标志,`waitForSelector`

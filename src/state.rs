@@ -5,6 +5,8 @@ use std::sync::Arc;
 
 use tokio::sync::Semaphore;
 
+use crate::api::health::ReadinessCache;
+use crate::auth_throttle::AuthThrottle;
 use crate::config::Config;
 use crate::cups::{CupsClient, CupsError};
 use crate::idempotency::IdempotencyStore;
@@ -67,6 +69,10 @@ pub struct AppState {
     pub tickets: TicketStore,
     /// Prometheus 指标。
     pub metrics: Arc<Metrics>,
+    /// 认证失败限流。
+    pub auth_throttle: AuthThrottle,
+    /// `/readyz` 的短 TTL 缓存，避免未认证请求反复压 CUPS。
+    pub readiness_cache: ReadinessCache,
     /// 限制 `LibreOffice` 并发转换的信号量。
     pub conversion_slots: Arc<Semaphore>,
     /// 限制并发上传的信号量。
@@ -101,6 +107,8 @@ impl AppState {
             idempotency: IdempotencyStore::new(config.idempotency_ttl, IDEMPOTENCY_CAPACITY),
             tickets: TicketStore::new(TICKET_TTL, TICKET_CAPACITY),
             metrics: Arc::new(Metrics::new()),
+            auth_throttle: AuthThrottle::new(),
+            readiness_cache: ReadinessCache::new(),
             conversion_slots: Arc::new(Semaphore::new(config.conversion_slots)),
             upload_slots: Arc::new(Semaphore::new(config.upload_slots)),
             config,

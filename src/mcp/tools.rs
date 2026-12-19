@@ -559,6 +559,8 @@ mod tests {
             addr: std::net::SocketAddr::from(([127, 0, 0, 1], 8080)),
             web_dir: temp.clone(),
             token: std::sync::Arc::from("token"),
+            previous_token: None,
+            read_token: None,
             cups_server: "127.0.0.1:631".to_string(),
             cups_scheme: "ipp".to_string(),
             max_upload_bytes: 1024,

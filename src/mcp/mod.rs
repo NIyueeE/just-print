@@ -246,7 +246,7 @@ pub fn router(state: &Arc<AppState>, api: Router) -> Router {
         .route("/mcp", any(handle))
         .layer(axum::middleware::from_fn_with_state(
             Arc::clone(state),
-            auth::require_auth,
+            auth::require_full_auth,
         ))
         .layer(Extension(mcp))
         .with_state(Arc::clone(state))

@@ -35,8 +35,10 @@ Docker and Podman.
   tofu boxes.
 - The frontend pre-fills print options with common preferences (A4, long-edge
   duplex, the printer's default resolution) and asks for confirmation before printing.
-- Bearer single-token access; the service refuses to start without a token
-  (fail-closed); security headers and CSP are on by default.
+- Bearer token access with enforced strength, optional rotation and read-only
+  tokens, failed-auth throttling and audit logging; the service refuses to
+  start without a valid token (fail-closed); security headers and CSP are on by
+  default.
 - `/healthz` liveness, `/readyz` readiness and `/api/metrics` Prometheus metrics.
 - Gruvbox-themed frontend with upload, preview, controls and job states, plus
   dark/light themes and full keyboard operation. The layout adapts to phone
@@ -50,13 +52,18 @@ Docker and Podman.
 ```bash
 export JUST_PRINT_TOKEN="$(openssl rand -hex 32)"
 
-docker run -d --name just-print -p 8080:8080 \
+docker run -d --name just-print -p 127.0.0.1:8080:8080 \
   -e JUST_PRINT_TOKEN="$JUST_PRINT_TOKEN" \
   ghcr.io/niyueee/just-print:latest
 ```
 
 For Podman, replace `docker` with `podman`. More deployment options are in
 [docs/deployment.md](docs/deployment.md):
+
+The example binds the container to loopback. Put a TLS reverse proxy in front
+before exposing it beyond the host; never publish plain HTTP directly to an
+untrusted network. For direct LAN access without a proxy, bind `0.0.0.0:8080`
+explicitly and firewall it to trusted clients.
 
 - Compose: `docker compose -f examples/compose.yaml up -d`
 - Podman Quadlet: [examples/just-print.container](examples/just-print.container)

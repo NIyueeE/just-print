@@ -29,6 +29,9 @@ export const UPLOAD_TIMEOUT_MS = 300_000
 /** Retry-After 的最长等待，避免 UI 被服务端要求长时间挂起。 */
 export const MAX_RETRY_AFTER_MS = 60_000
 
+/** 与后端一致的访问令牌最小长度（可见 ASCII 字符）。 */
+export const MIN_TOKEN_LENGTH = 32
+
 /* -------------------------------------------------------------------------- */
 /* 线上类型（与后端 JSON 契约一一对应）                                        */
 /* -------------------------------------------------------------------------- */
@@ -118,9 +121,15 @@ export interface PrintResponse {
   replayed: boolean
 }
 
+export interface AuthScopeResponse {
+  scope: 'full' | 'read'
+}
+
 /** 后端错误码 + 两个客户端侧错误码。 */
 export type ApiErrorCode =
   | 'unauthorized'
+  | 'forbidden'
+  | 'too_many_requests'
   | 'bad_request'
   | 'not_found'
   | 'unsupported_media_type'
@@ -139,6 +148,8 @@ export type ApiErrorCode =
 
 const KNOWN_ERROR_CODES: readonly string[] = [
   'unauthorized',
+  'forbidden',
+  'too_many_requests',
   'bad_request',
   'not_found',
   'unsupported_media_type',
@@ -156,6 +167,8 @@ const KNOWN_ERROR_CODES: readonly string[] = [
 
 const FALLBACK_MESSAGES: Partial<Record<ApiErrorCode, string>> = {
   unauthorized: '访问令牌无效或已过期',
+  forbidden: '当前访问令牌没有执行该操作的权限',
+  too_many_requests: '操作过于频繁，请稍后重试',
   network: '无法连接到服务器，请检查网络后重试',
   timeout: '请求超时，请重试',
 }
@@ -243,6 +256,8 @@ function codeForStatus(status: number): ApiErrorCode {
       return 'bad_request'
     case 401:
       return 'unauthorized'
+    case 403:
+      return 'forbidden'
     case 404:
       return 'not_found'
     case 409:
@@ -253,6 +268,8 @@ function codeForStatus(status: number): ApiErrorCode {
       return 'unsupported_media_type'
     case 422:
       return 'conversion_failed'
+    case 429:
+      return 'too_many_requests'
     case 500:
       return 'internal'
     case 502:
@@ -507,9 +524,16 @@ function jsonBody(payload: unknown): BodyInit {
 /* 具体接口                                                                    */
 /* -------------------------------------------------------------------------- */
 
-/** 登录校验：用显式令牌探测 `/api/printers`，成功后再落盘。 */
+/** 登录校验：确认令牌具有完整权限后再落盘；只读令牌不能进入 Web 界面。 */
 export async function validateToken(token: string, signal?: AbortSignal): Promise<void> {
-  await requestJson<PrinterList>('/api/printers', { token, signal, timeoutMs: 10_000 })
+  const { data } = await requestJson<AuthScopeResponse>('/api/auth', {
+    token,
+    signal,
+    timeoutMs: 10_000,
+  })
+  if (data.scope !== 'full') {
+    throw new ApiError(403, 'forbidden', '该令牌只有只读权限，Web 界面需要完整访问令牌。')
+  }
 }
 
 export async function getFormats(signal?: AbortSignal): Promise<Formats> {

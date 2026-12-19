@@ -12,10 +12,17 @@ which still requires the same Bearer token plus the device header (see
 
 Except for `/healthz`, `/readyz` and the static frontend, every endpoint lives
 under `/api` and requires `Authorization: Bearer <token>`
-(`JUST_PRINT_TOKEN`). A missing or wrong token returns `401`; when no token is
-configured the service refuses to start (fail-closed). Unknown `/api` paths
-return the unified `404 not_found` JSON envelope instead of falling through to
-the frontend.
+(`JUST_PRINT_TOKEN` for full access). `JUST_PRINT_PREVIOUS_TOKEN` is accepted
+as full access during rotation, and `JUST_PRINT_READ_TOKEN` is accepted only
+for `GET`/`HEAD` under `/api`. All tokens must be at least 32 visible ASCII
+characters and distinct; when the required token is missing or any configured
+token is invalid the service refuses to start (fail-closed). A missing or wrong
+token returns `401` with `WWW-Authenticate: Bearer`; a valid token without the
+required scope returns `403 forbidden`. After 20 failed authentication attempts
+from the same peer IP within 60 seconds, further failed attempts return `429
+too_many_requests` with `Retry-After`; a valid token is still accepted during
+the window. Unknown `/api` paths return the unified `404 not_found` JSON
+envelope instead of falling through to the frontend.
 
 All `/api`, `/mcp` and `/uploads/{ticket}` responses carry
 `Cache-Control: no-store`; every response carries
@@ -43,6 +50,8 @@ Error codes:
 | code | HTTP | Meaning |
 | --- | --- | --- |
 | `unauthorized` | 401 | Missing or wrong Bearer token |
+| `forbidden` | 403 | Valid token lacks permission (for example a read-only token on a write or MCP) |
+| `too_many_requests` | 429 | Too many failed authentication attempts from this peer; includes `Retry-After` |
 | `invalid_ticket` | 401 | Upload ticket is invalid, expired or already used |
 | `bad_request` | 400 | Invalid request body or parameters |
 | `not_found` | 404 | File, printer or job does not exist |
@@ -62,8 +71,11 @@ Error codes:
 
 - `GET /healthz` — liveness probe, always returns `200 ok` (does not depend on CUPS).
 - `GET /readyz` — readiness probe, queries CUPS over IPP; `200 ready` on success,
-  `503 cups unavailable` on failure.
+  `503 cups unavailable` on failure. The result is cached for up to 1 second so
+  unauthenticated probe bursts do not repeatedly query CUPS.
 - `GET /api/metrics` — Prometheus text metrics (requires the token).
+- `GET /api/auth` — returns the presented token's scope:
+  `{"scope":"full"}` or `{"scope":"read"}`.
 
 ## POST /api/files
 
@@ -335,7 +347,8 @@ Failures: `401 invalid_ticket` (ticket invalid, expired or already used), `413`
 ## /mcp
 
 MCP (Model Context Protocol) endpoint. It requires the same
-`Authorization: Bearer` token as `/api` plus the required
+`Authorization: Bearer` token as `/api`, but only a full-access token: a
+read-only token returns `403 forbidden`. It also requires the
 `X-Just-Print-Device` header (CUPS queue name); missing or invalid values
 return `400`. Both `2026-07-28` (stateless, per-request `_meta`) and
 `2025-11-25` (`initialize` handshake) protocol versions are supported.

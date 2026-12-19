@@ -14,15 +14,19 @@
 ```bash
 export JUST_PRINT_TOKEN="$(openssl rand -hex 32)"
 
-docker run -d --name just-print -p 8080:8080 --stop-timeout 45 \
+docker run -d --name just-print -p 127.0.0.1:8080:8080 --stop-timeout 45 \
   -e JUST_PRINT_TOKEN="$JUST_PRINT_TOKEN" \
   ghcr.io/niyueee/just-print:latest
 ```
 
+这些示例只把端口发布到回环地址。对外提供服务前，请在前端加 TLS 反向代理
+（见 [TLS 与访问控制](#tls-与访问控制)）。若要在可信局域网内直连而不使用代理，
+请显式绑定 `0.0.0.0:8080` 并用防火墙限制来源；明文 HTTP 不得跨越不可信网络。
+
 使用 USB 打印机时，需要将 USB 设备目录映射进容器：
 
 ```bash
-docker run -d --name just-print -p 8080:8080 \
+docker run -d --name just-print -p 127.0.0.1:8080:8080 \
   --device /dev/bus/usb:/dev/bus/usb \
   --device /dev/usb:/dev/usb \
   -e JUST_PRINT_TOKEN="$JUST_PRINT_TOKEN" \
@@ -64,20 +68,28 @@ unit / compose 只是冗余。
 > 会做 **% 说明符展开**（`%%` 变成 `%`，含 `%` 的令牌会被静默改写）；`EnvironmentFile`
 > 按字面读取，不做说明符展开。生成令牌用 `openssl rand -hex 32`。
 
+所有令牌（主令牌、轮换令牌、只读令牌）都至少需要 32 个可见 ASCII 字符，且不能
+包含内部空白；首尾空白会被去除。三个值必须互不相同；主令牌缺失或任意已配置令牌
+校验失败时服务拒绝启动。轮换客户端期间可用 `JUST_PRINT_PREVIOUS_TOKEN` 保留旧
+令牌；只需读取 `/api`（例如 Prometheus 抓取 `/api/metrics`）的监控客户端可用
+`JUST_PRINT_READ_TOKEN`，它只允许 `GET`/`HEAD`。
+
 最小可用配置（Quadlet）示例：
 
 ```ini
 [Container]
 Image=ghcr.io/niyueee/just-print:latest
-PublishPort=8080:8080
+PublishPort=127.0.0.1:8080:8080
 EnvironmentFile=/etc/just-print/just-print.env   # 只放 JUST_PRINT_TOKEN
 Tmpfs=/tmp
 ```
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `JUST_PRINT_TOKEN` | 无 | 准入令牌，建议 32 字节以上随机值；未配置或为空时服务拒绝启动（fail-closed） |
-| `JUST_PRINT_ADDR` | `0.0.0.0:8080` | 后端监听地址；TLS 由云负载均衡 / Ingress / 反向代理终结 |
+| `JUST_PRINT_TOKEN` | 无 | 必填的完整权限令牌；至少 32 个可见 ASCII 字符（不能含内部空白），建议 32 字节以上随机值；未配置或不合法时拒绝启动（fail-closed） |
+| `JUST_PRINT_PREVIOUS_TOKEN` | 空 | 可选的轮换期完整权限令牌；强度和字符规则相同，必须与主令牌不同 |
+| `JUST_PRINT_READ_TOKEN` | 空 | 可选的只读令牌：只允许 `/api` 下的 `GET`/`HEAD`（不能访问 `/mcp`）；强度和字符规则相同，必须与其它令牌不同 |
+| `JUST_PRINT_ADDR` | `0.0.0.0:8080` | 后端监听地址；对外发布端口请绑定回环，并由云负载均衡 / Ingress / 反向代理终结 TLS |
 | `JUST_PRINT_WEB_DIR` | `/usr/share/just-print/web` | 前端静态文件目录（镜像内已内置） |
 | `JUST_PRINT_CUPS_URI` | `http://127.0.0.1:631` | CUPS 地址；`https://` 会使用 IPPS |
 | `JUST_PRINT_CUPS_PDF` | `0` | 设为 `1` 时入口脚本添加 `CUPS-PDF` 调试打印机 |
@@ -113,6 +125,8 @@ Quadlet / env 示例只保留必填项，可选项均以注释列出。
 - `JUST_PRINT_TEMP_TTL_SECS` 必须大于 `JUST_PRINT_CONVERSION_TIMEOUT_SECS`，
   避免兜底清理删除仍在转换中的中间文件。
 - `JUST_PRINT_MAX_TEMP_BYTES` 不能小于 `JUST_PRINT_MAX_UPLOAD_BYTES`。
+- `JUST_PRINT_PREVIOUS_TOKEN` 与 `JUST_PRINT_READ_TOKEN` 同样需要满足最小长度与
+  可见 ASCII 规则，并且必须与主令牌及彼此互不相同。
 
 编排器/容器运行时的停止宽限期应大于 `JUST_PRINT_SHUTDOWN_TIMEOUT_SECS`（默认
 30 秒）。Docker 使用 `--stop-timeout 45`；Compose 示例设置
@@ -260,18 +274,36 @@ grep -n '^\*cupsManualCopies' /etc/cups/ppd/<队列>.ppd
 
 - `GET /healthz`：进程存活探针，容器 `HEALTHCHECK` 使用。
 - `GET /readyz`：就绪探针，会真实查询 CUPS；适合作为 Ingress/K8s readiness。
+  结果最多缓存 1 秒，避免未认证的探针突发反复查询 CUPS。
 - `GET /api/metrics`：Prometheus 文本指标（需要 Bearer 令牌，抓取端配置
   `authorization: { credentials: <token> }` 即可）。
-- 日志为 `tracing` 结构化输出，每个请求带 `request_id`；打印提交会写审计日志。
+- 日志为 `tracing` 结构化输出，每个请求带 `request_id`；认证失败日志包含方法、
+  路由、来源地址和原因（绝不记录令牌），打印提交会写审计日志。
 
 ## TLS 与访问控制
 
 - 后端只提供 HTTP，证书在云网关（ALB / Ingress / Caddy / nginx 等）处终结，再
   转发到已发布的 8080 端口。
+- Compose、Quadlet 与 README 示例默认只把端口发布到 `127.0.0.1`。最小的 Caddy
+  前端配置为：
+
+  ```caddyfile
+  print.example.com {
+    reverse_proxy 127.0.0.1:8080
+  }
+  ```
+
+  只有在反向代理或防火墙已经保护该端口时，才把绑定改为 `0.0.0.0`。
 - 使用 MCP 且经过反代时设置 `JUST_PRINT_PUBLIC_BASE_URL=https://<对外域名>`；
   MCP 不信任可伪造的 `X-Forwarded-Proto`，未配置时只会生成 `http://` 地址。
-- 除健康检查外，`/api/*` 请求必须携带 `Authorization: Bearer <token>`（常量时间
-  比较）；不使用 Cookie 与会话，无 CSRF 问题。
+- 除健康检查外，`/api/*` 与 `/mcp` 请求必须携带
+  `Authorization: Bearer <token>`（对每个已配置令牌都做常量时间比较）。
+  `JUST_PRINT_READ_TOKEN` 仅限 `/api` 下的 `GET`/`HEAD`；写操作与 `/mcp` 返回
+  `403 forbidden`。`GET /api/auth` 返回当前令牌的范围。不使用 Cookie 与会话，
+  无 CSRF 问题。
+- 认证失败按来源 IP 限流：60 秒内失败 20 次后，后续失败请求返回
+  `429 too_many_requests` 与 `Retry-After`。合法令牌在窗口内仍会被接受，并清零
+  该来源的失败计数。
 - CUPS 默认只监听容器内部 `127.0.0.1:631`，不对外暴露。
 
 ## USB 设备透传

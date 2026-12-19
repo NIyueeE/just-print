@@ -54,6 +54,7 @@ fn api_router(state: &Arc<AppState>) -> Router {
         .route("/print", post(print::submit))
         .route("/jobs", get(jobs::list))
         .route("/jobs/{id}", get(jobs::get).delete(jobs::cancel))
+        .route("/auth", get(auth::scope))
         .route("/metrics", get(health::metrics))
         .fallback(api_fallback)
         // 其余路由只收 JSON。沿用上传额度会让一个 64 MiB 的 JSON 体进入幂等
@@ -156,6 +157,8 @@ mod tests {
             addr: std::net::SocketAddr::from(([127, 0, 0, 1], 8080)),
             web_dir,
             token: Arc::from("test-token"),
+            previous_token: None,
+            read_token: None,
             cups_server: "127.0.0.1:631".to_string(),
             cups_scheme: "ipp".to_string(),
             max_upload_bytes: 64 * 1024 * 1024,
@@ -202,6 +205,41 @@ mod tests {
             return (status, String::new());
         };
         (status, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    async fn response_details(
+        app: &axum::Router,
+        request: Request<Body>,
+    ) -> (StatusCode, axum::http::HeaderMap, String) {
+        let response = app
+            .clone()
+            .oneshot(request)
+            .await
+            .unwrap_or_else(|never| match never {});
+        let status = response.status();
+        let headers = response.headers().clone();
+        let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024).await;
+        let body = bytes.map_or_else(
+            |_| String::new(),
+            |bytes| String::from_utf8_lossy(&bytes).into_owned(),
+        );
+        (status, headers, body)
+    }
+
+    fn token_state(
+        web_dir: std::path::PathBuf,
+        token: String,
+        previous: Option<String>,
+        read: Option<String>,
+    ) -> Option<Arc<AppState>> {
+        let temp_dir =
+            std::env::temp_dir().join(format!("just-print-test-{}", crate::ids::new_id()));
+        let _ = std::fs::create_dir_all(&temp_dir);
+        let mut config = test_config(web_dir);
+        config.token = Arc::from(token);
+        config.previous_token = previous.map(Arc::from);
+        config.read_token = read.map(Arc::from);
+        AppState::new(config, temp_dir).ok().map(Arc::new)
     }
 
     /// 票据上传通道：一次性、PDF-only、不需要 Bearer。
@@ -520,6 +558,119 @@ mod tests {
         let (status, body) = response_body(app, request).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
         assert!(body.contains("\"code\":\"unauthorized\""));
+    }
+
+    #[tokio::test]
+    async fn access_tokens_enforce_scopes_and_rotation() {
+        let token = "a".repeat(32);
+        let previous = "b".repeat(32);
+        let read = "c".repeat(32);
+        let Some(state) = token_state(
+            temp_web_dir(),
+            token.clone(),
+            Some(previous.clone()),
+            Some(read.clone()),
+        ) else {
+            return;
+        };
+        let app = super::router(&state);
+
+        for (value, expected_scope) in [
+            (token.as_str(), "full"),
+            (previous.as_str(), "full"),
+            (read.as_str(), "read"),
+        ] {
+            let Ok(request) = Request::builder()
+                .uri("/api/auth")
+                .header(header::AUTHORIZATION, format!("Bearer {value}"))
+                .body(Body::empty())
+            else {
+                return;
+            };
+            let (status, _, body) = response_details(&app, request).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert!(
+                body.contains(&format!("\"scope\":\"{expected_scope}\"")),
+                "{body}"
+            );
+        }
+
+        let Ok(request) = Request::builder()
+            .uri("/api/print")
+            .method("POST")
+            .header(header::AUTHORIZATION, format!("Bearer {read}"))
+            .body(Body::empty())
+        else {
+            return;
+        };
+        let (status, _, body) = response_details(&app, request).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert!(body.contains("\"code\":\"forbidden\""), "{body}");
+
+        let Ok(request) = Request::builder()
+            .uri("/mcp")
+            .method("POST")
+            .header(header::AUTHORIZATION, format!("Bearer {read}"))
+            .body(Body::empty())
+        else {
+            return;
+        };
+        let (status, _, body) = response_details(&app, request).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert!(body.contains("\"code\":\"forbidden\""), "{body}");
+    }
+
+    #[tokio::test]
+    async fn unauthorized_response_has_challenge_header() {
+        let Some(state) = test_state(temp_web_dir()) else {
+            return;
+        };
+        let app = super::router(&state);
+        let Ok(request) = Request::builder().uri("/api/formats").body(Body::empty()) else {
+            return;
+        };
+        let (status, headers, body) = response_details(&app, request).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+        assert_eq!(
+            headers
+                .get(header::WWW_AUTHENTICATE)
+                .and_then(|value| value.to_str().ok()),
+            Some("Bearer")
+        );
+    }
+
+    #[tokio::test]
+    async fn repeated_auth_failures_are_rate_limited_but_valid_tokens_pass() {
+        let token = "a".repeat(32);
+        let Some(state) = token_state(temp_web_dir(), token.clone(), None, None) else {
+            return;
+        };
+        let app = super::router(&state);
+        for _ in 0..crate::auth_throttle::MAX_FAILURES_PER_WINDOW {
+            let Ok(request) = Request::builder().uri("/api/formats").body(Body::empty()) else {
+                return;
+            };
+            let (status, _, _) = response_details(&app, request).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+        }
+        let Ok(request) = Request::builder().uri("/api/formats").body(Body::empty()) else {
+            return;
+        };
+        let (status, headers, body) = response_details(&app, request).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+        assert!(body.contains("\"code\":\"too_many_requests\""), "{body}");
+        assert!(headers.contains_key(header::RETRY_AFTER));
+
+        let Ok(request) = Request::builder()
+            .uri("/api/formats")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::empty())
+        else {
+            return;
+        };
+        let (status, _, _) = response_details(&app, request).await;
+        assert_ne!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert_ne!(status, StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]

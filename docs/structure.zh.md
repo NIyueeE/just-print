@@ -15,6 +15,7 @@
 | `src/jobs.rs` | 内存任务元数据登记表 |
 | `src/metrics.rs` | 无第三方依赖的 Prometheus 注册表 |
 | `src/config.rs` | 环境变量配置与 fail-closed 校验 |
+| `src/auth_throttle.rs` | 按来源的认证失败窗口限流（`429` + `Retry-After`） |
 | `src/state.rs` | 共享应用状态与临时目录 |
 | `src/error.rs` | 统一 JSON 错误信封与 CUPS 错误映射 |
 | `src/ids.rs` | CSPRNG id 生成器 |

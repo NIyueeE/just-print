@@ -4,6 +4,7 @@
 //! 用于文档转 `PDF`，打印任务通过标准 IPP 直接提交给容器内 `CUPS` 排队与执行。
 
 mod api;
+mod auth_throttle;
 mod config;
 mod conversion;
 mod cups;
@@ -85,9 +86,12 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     };
     let mut deadline_rx = signal_rx;
     let mut server = std::pin::pin!(
-        axum::serve(listener, app)
-            .with_graceful_shutdown(graceful)
-            .into_future()
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<std::net::SocketAddr>()
+        )
+        .with_graceful_shutdown(graceful)
+        .into_future()
     );
     let signal_task = tokio::spawn(async move {
         shutdown_signal().await;

@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Access tokens are validated at startup: at least 32 visible ASCII characters
+  with no internal whitespace, distinct values, and fail-closed startup.
+- Optional `JUST_PRINT_PREVIOUS_TOKEN` for zero-downtime rotation and
+  `JUST_PRINT_READ_TOKEN` for read-only `GET`/`HEAD` access to `/api`.
+- `GET /api/auth` reports the presented token's scope (`full` or `read`);
+  `401` responses include `WWW-Authenticate: Bearer`, and scope violations
+  return `403 forbidden`.
+- Failed authentication is throttled per peer IP (20 failures per 60-second
+  window, then `429 too_many_requests` with `Retry-After`), logged with request
+  id, method, route, peer and reason, and counted by a new `auth_failures`
+  metric; scope denials increment `authz_failures`.
+- `/readyz` caches its CUPS result for up to 1 second so unauthenticated probe
+  bursts do not repeatedly query CUPS.
+
+### Changed
+
+- Deployment examples and quick-start commands publish the service port on
+  `127.0.0.1`; the docs require a TLS reverse proxy before external exposure.
+- The web login flow validates the token through `GET /api/auth`, rejects
+  read-only tokens with an explanatory message, focuses the token input, and
+  explains the minimum token length before sending a request.
+
 ## [0.6.0] - 2026-12-18
 
 ### Added

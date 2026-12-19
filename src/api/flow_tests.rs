@@ -168,6 +168,8 @@ fn test_config(cups_server: &str, temp_dir: &std::path::Path) -> Config {
         addr: std::net::SocketAddr::from(([127, 0, 0, 1], 0)),
         web_dir: temp_dir.to_path_buf(),
         token: Arc::from("test-token"),
+        previous_token: None,
+        read_token: None,
         cups_server: cups_server.to_string(),
         cups_scheme: "ipp".to_string(),
         max_upload_bytes: 1024 * 1024,

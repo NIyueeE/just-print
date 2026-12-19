@@ -173,7 +173,7 @@ cd frontend && bun run dev -- --host 127.0.0.1 --port 5173 --strictPort
   Responses must match the [API contract](api.md): unified error envelope,
   `201/202` status codes, field names, IPP option `kind` unions and
   `JobView` fields.
-- Endpoints to mock: `GET /api/formats`, `GET /api/printers`,
+- Endpoints to mock: `GET /api/auth`, `GET /api/formats`, `GET /api/printers`,
   `POST /api/files`, `GET /api/files/{id}`, `POST /api/print` (echo
   `Idempotency-Key` behavior), `GET /api/jobs`, `GET /api/jobs/{id}`,
   `DELETE /api/jobs/{id}`.
@@ -199,8 +199,8 @@ For interactions (inject token, upload, click), use Playwright
 
 - The token is stored in `sessionStorage` under `just_print_token` (see
   `TOKEN_STORAGE_KEY` in `frontend/src/api.ts`); inject it and reload. The
-  login page validates the token with `GET /api/printers`, so the mock must
-  make that request succeed.
+  login page validates the token with `GET /api/auth` and expects
+  `{"scope":"full"}`; the mock must make that request succeed.
 - The upload input is `#uploader-file-input`, accessible name “选择要打印的文件”;
   use `getByLabel` or `setInputFiles`. Conversion completion is marked by the
   PDF iframe (`#uploader-preview-frame`) or `.uploader__preview`; give

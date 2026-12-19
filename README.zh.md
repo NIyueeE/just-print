@@ -22,7 +22,8 @@ LibreOffice 与字体,上传的文档统一转换为 PDF 后交给 CUPS 打印�
 - Markdown 按渲染样式打印:标题、代码块、表格与引用以文档排版输出,而非源码文本。
 - 容器内置中文(Noto CJK)与 Symbola 表情符号字体,emoji 不会变成豆腐块。
 - 前端按常用偏好预填打印选项:A4、双面长边装订与打印机默认分辨率;提交前有确认对话框。
-- Bearer 单令牌准入;未配置令牌时拒绝启动(fail-closed);安全响应头与 CSP 默认开启。
+- Bearer 令牌准入:强制令牌强度,支持轮换令牌与只读令牌,认证失败限流并写审计日志;
+  未配置有效令牌时拒绝启动(fail-closed);安全响应头与 CSP 默认开启。
 - `/healthz` 存活探针、`/readyz` 就绪探针与 `/api/metrics` Prometheus 指标。
 - 前端采用 Gruvbox 配色,提供上传、预览、控制项与任务状态展示;支持暗/亮主题与键盘操作,
   并适配手机横竖屏、折叠屏与刘海安全区。
@@ -35,13 +36,17 @@ LibreOffice 与字体,上传的文档统一转换为 PDF 后交给 CUPS 打印�
 ```bash
 export JUST_PRINT_TOKEN="$(openssl rand -hex 32)"
 
-docker run -d --name just-print -p 8080:8080 \
+docker run -d --name just-print -p 127.0.0.1:8080:8080 \
   -e JUST_PRINT_TOKEN="$JUST_PRINT_TOKEN" \
   ghcr.io/niyueee/just-print:latest
 ```
 
 Podman 只需将 `docker` 换成 `podman`。更多部署方式见
 [docs/deployment.zh.md](docs/deployment.zh.md):
+
+示例只把端口发布到回环地址。对外提供服务前请在前端加 TLS 反向代理;不要把明文
+HTTP 直接暴露到不可信网络。若要在可信局域网内直连而不使用代理,请显式绑定
+`0.0.0.0:8080` 并用防火墙限制来源。
 
 - Compose:`docker compose -f examples/compose.yaml up -d`
 - Podman Quadlet:[examples/just-print.container](examples/just-print.container)

@@ -145,14 +145,18 @@ authority 校验的 `Host` 头推导。经过反向代理或使用 HTTPS 时必�
 
 ## 安全
 
-- 端点与 `/api` 共用同一个 Bearer 令牌，鉴权在进入 MCP 之前完成。
+- 端点与 `/api` 使用同一组 Bearer 令牌，但要求完整权限：`JUST_PRINT_TOKEN`
+  或可选的轮换令牌 `JUST_PRINT_PREVIOUS_TOKEN`。只读令牌
+  `JUST_PRINT_READ_TOKEN` 返回 `403 forbidden`。鉴权在进入 MCP 之前完成；
+  认证失败会写日志并按来源 IP 限流。
 - 设备由请求头 `X-Just-Print-Device` 指定；每个连接只操作那一台设备，`cancel_job` / `get_job` 还会校验
   `job_id` 的设备前缀。
 - 上传地址来自显式配置或严格校验的 `Host`；不会信任 `X-Forwarded-*`，生成的
   `curl` 还会对 URL 做 shell 引用。
 - 服务不启用 CORS，跨站请求拿不到令牌；因此 MCP 端点没有额外做 Origin 白名单
   （反向代理域名千变万化，白名单反而容易配错）。
-- MCP 和网页端共用同一个令牌，建议把服务放在内网或 TLS 网关之后。
+- MCP 和网页端共用完整权限令牌；建议把服务放在内网或 TLS 网关之后，并把后端
+  端口只发布到回环地址。
 
 ## 限制
 
