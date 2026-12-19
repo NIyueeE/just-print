@@ -17,6 +17,16 @@
   border-bottom-color: var(--color-border-strong);
 }
 
+.field__error {
+  color: var(--color-danger-text);
+  font-size: var(--text-xs);
+  line-height: var(--leading-snug);
+}
+
+.printer-panel__controls input[aria-invalid='true'] {
+  border-color: var(--color-danger-border);
+}
+
 .printer-panel__summary {
   display: flex;
   flex-wrap: wrap;

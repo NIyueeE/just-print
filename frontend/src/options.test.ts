@@ -7,6 +7,7 @@ import {
   isA4Value,
   isDuplexLongEdgeValue,
   optionChoices,
+  optionInputError,
   summarizeOptions,
 } from './options'
 
@@ -37,6 +38,23 @@ describe('A4 / 双面长边 识别', () => {
     expect(isDuplexLongEdgeValue('two_sided_long_edge')).toBe(true)
     expect(isDuplexLongEdgeValue('two-sided-short-edge')).toBe(false)
     expect(isDuplexLongEdgeValue('one-sided')).toBe(false)
+  })
+})
+
+describe('数字选项校验', () => {
+  const copies = { kind: 'integer' as const, default: '1', min: 1, max: 99 }
+
+  it('accepts empty defaults and integers inside the range', () => {
+    expect(optionInputError(copies, '')).toBeNull()
+    expect(optionInputError(copies, '1')).toBeNull()
+    expect(optionInputError(copies, '99')).toBeNull()
+  })
+
+  it('rejects out-of-range and non-integer input with a correctable message', () => {
+    expect(optionInputError(copies, '0')).toContain('1–99')
+    expect(optionInputError(copies, '100')).toContain('1–99')
+    expect(optionInputError(copies, '1.5')).toContain('1–99')
+    expect(optionInputError(copies, 'abc')).toContain('1–99')
   })
 })
 

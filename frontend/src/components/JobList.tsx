@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'preact/hooks'
+import { useEffect, useRef, useState } from 'preact/hooks'
 import {
   ApiError,
   cancelJob,
@@ -39,6 +39,7 @@ import {
   type PendingPrint,
 } from '../state'
 import { Tooltip } from './Tooltip'
+import { ConfirmDialog } from './ConfirmDialog'
 import './JobList.css'
 
 type DisplayStatus = JobStatus | 'unknown'
@@ -149,6 +150,10 @@ export function JobList() {
   const viewsRef = useRef(jobs.views)
   viewsRef.current = jobs.views
   const hydratedRef = useRef(false)
+  const [cancelTarget, setCancelTarget] = useState<JobView | null>(null)
+  const [cancelBusy, setCancelBusy] = useState(false)
+  const [cancelError, setCancelError] = useState<string | null>(null)
+  const [clearConfirmOpen, setClearConfirmOpen] = useState(false)
 
   // 首次挂载（含刷新页面后）拉取一次任务列表，恢复本地视图与计数。
   useEffect(() => {
@@ -243,6 +248,8 @@ export function JobList() {
 
   async function handleCancel(job: JobView): Promise<void> {
     const epoch = currentSessionEpoch()
+    setCancelBusy(true)
+    setCancelError(null)
     try {
       await cancelJob(job.id)
       if (!isSessionEpochCurrent(epoch)) {
@@ -254,14 +261,21 @@ export function JobList() {
         type: 'notice/add',
         notice: createNotice('success', `已请求取消任务 ${job.id}，状态稍后刷新。`),
       })
+      setCancelTarget(null)
     } catch (error) {
       if (!isSessionEpochCurrent(epoch) || authGuard(error)) {
         return
       }
+      const message = `取消任务失败：${errorMessage(error)}`
+      setCancelError(message)
       dispatch({
         type: 'notice/add',
-        notice: createNotice('error', `取消任务失败：${errorMessage(error)}`),
+        notice: createNotice('error', message),
       })
+    } finally {
+      if (isSessionEpochCurrent(epoch)) {
+        setCancelBusy(false)
+      }
     }
   }
 
@@ -311,7 +325,7 @@ export function JobList() {
             data-tip={`从列表移除已结束的任务（${terminalCount} 个）`}
             aria-label={`从列表移除已结束的任务（${terminalCount} 个）`}
             onClick={() => {
-              dispatch({ type: 'jobs/clear-finished' })
+              setClearConfirmOpen(true)
             }}
           >
             <TrashIcon size={14} />
@@ -421,7 +435,10 @@ export function JobList() {
                         class="ghost ghost--sm ghost--icon tip"
                         data-tip="取消任务"
                         aria-label={`取消任务 ${job.id}`}
-                        onClick={() => void handleCancel(job)}
+                        onClick={() => {
+                          setCancelError(null)
+                          setCancelTarget(job)
+                        }}
                       >
                         <BanIcon size={14} />
                       </button>
@@ -446,6 +463,61 @@ export function JobList() {
           )
         })}
       </ul>
+
+      <ConfirmDialog
+        open={cancelTarget !== null}
+        title="取消打印任务"
+        description="取消后 CUPS 会尽力停止该任务；已经输出的页面无法撤回。"
+        confirmLabel="确认取消"
+        busyLabel="正在取消…"
+        busy={cancelBusy}
+        error={cancelError}
+        onConfirm={() => {
+          if (cancelTarget !== null) {
+            void handleCancel(cancelTarget)
+          }
+        }}
+        onCancel={() => {
+          if (!cancelBusy) {
+            setCancelTarget(null)
+            setCancelError(null)
+          }
+        }}
+      >
+        {cancelTarget !== null ? (
+          <dl class="confirm-summary">
+            <div class="confirm-summary__row">
+              <dt>文件</dt>
+              <dd>{cancelTarget.file_name ?? cancelTarget.name ?? cancelTarget.id}</dd>
+            </div>
+            <div class="confirm-summary__row">
+              <dt>打印机</dt>
+              <dd>
+                {printerItems.find((printer) => printer.id === cancelTarget.printer_id)?.name ??
+                  cancelTarget.printer_id}
+              </dd>
+            </div>
+            <div class="confirm-summary__row">
+              <dt>任务</dt>
+              <dd>#{shortJobId(cancelTarget.id)}</dd>
+            </div>
+          </dl>
+        ) : null}
+      </ConfirmDialog>
+
+      <ConfirmDialog
+        open={clearConfirmOpen}
+        title="清除已结束任务"
+        description={`从当前列表移除 ${terminalCount} 个已结束任务；CUPS 中的记录不受影响，刷新页面可重新载入。`}
+        confirmLabel="清除"
+        onConfirm={() => {
+          dispatch({ type: 'jobs/clear-finished' })
+          setClearConfirmOpen(false)
+        }}
+        onCancel={() => {
+          setClearConfirmOpen(false)
+        }}
+      />
     </section>
   )
 }

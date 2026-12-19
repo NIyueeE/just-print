@@ -11,12 +11,13 @@ import {
 } from '../api'
 import { useAuthGuard } from '../hooks/useAuthGuard'
 import { usePolling } from '../hooks/usePolling'
-import { AlertIcon, InfoIcon, PrinterIcon, RefreshIcon, SendIcon } from '../icons'
+import { AlertIcon, InfoIcon, PrinterIcon, RefreshIcon, SendIcon, SpinnerIcon } from '../icons'
 import {
   controlLabel,
   isNumericOption,
   optionChoices,
   optionDoc,
+  optionInputError,
   sortOptionKeys,
   summarizeOptions,
 } from '../options'
@@ -44,7 +45,10 @@ function OptionField({ optionKey, spec }: { optionKey: string; spec: OptionSpec 
   // 选项名的专业解释（IPP 属性名与含义）走 Tooltip：视觉上悬停展示，
   // 屏幕阅读器通过 aria-describedby 朗读，两边语义一致。
   const tipId = useId()
+  const errorId = useId()
   const doc = optionDoc(optionKey)
+  const inputError = optionInputError(spec, value)
+  const describedBy = inputError === null ? tipId : `${tipId} ${errorId}`
 
   return (
     <Tooltip tip={doc} describedId={tipId} className="tip--block">
@@ -60,7 +64,8 @@ function OptionField({ optionKey, spec }: { optionKey: string; spec: OptionSpec 
             max={spec.max}
             step={1}
             value={value}
-            aria-describedby={tipId}
+            aria-invalid={inputError !== null}
+            aria-describedby={describedBy}
             onInput={(event) => {
               // 空值也要写回状态：否则 DOM 已经清空、state 里仍是旧值，
               // 确认对话框与真正提交的份数会和用户看到的不一致（视为“打印机默认”）。
@@ -82,6 +87,11 @@ function OptionField({ optionKey, spec }: { optionKey: string; spec: OptionSpec 
             ))}
           </select>
         )}
+        {inputError !== null ? (
+          <span class="field__error" id={errorId} role="alert">
+            {inputError}
+          </span>
+        ) : null}
       </label>
     </Tooltip>
   )
@@ -123,8 +133,20 @@ function PrintActions({ selected }: { selected: Printer | null }) {
     ),
   )
   const submitting = useAppStateSelector((state) => state.print.submitting)
+  const options = useAppStateSelector((state) => state.options)
+  const invalidOption =
+    selected !== null &&
+    Object.entries(options).some(([key, value]) => {
+      const spec = selected.options[key]
+      return spec !== undefined && optionInputError(spec, value) !== null
+    })
   const canPrint =
-    readyCount > 0 && selected !== null && selected.accepting_jobs && !uploading && !submitting
+    readyCount > 0 &&
+    selected !== null &&
+    selected.accepting_jobs &&
+    !uploading &&
+    !invalidOption &&
+    !submitting
 
   function openConfirmation(): void {
     if (readyCount === 0 || selected === null || uploading) {
@@ -167,9 +189,17 @@ function PrintActions({ selected }: { selected: Printer | null }) {
             已就绪 {readyCount} 个文档
             {notReady > 0 ? `，另有 ${notReady} 个尚未上传或转换` : ''}
             {readyCount > 1 ? '，将按列表顺序提交多个任务' : ''}
+            {uploading ? '；等待上传/转换完成后再提交' : ''}
           </span>
         </div>
       )}
+
+      {invalidOption ? (
+        <div class="inline-error" role="alert">
+          <AlertIcon size={16} />
+          <span>选项值不合法，请修正标红的输入框后再提交。</span>
+        </div>
+      ) : null}
 
       {selected !== null && !selected.accepting_jobs ? (
         <div class="inline-error" role="alert">
@@ -334,7 +364,12 @@ export function PrinterPanel() {
         ) : null}
 
         {/* 从未拿到过打印机列表、也没有错误时，才提示「未发现打印机」。 */}
-        {printers.items.length === 0 && printers.error === null ? (
+        {printers.items.length === 0 && printers.error === null && printers.status === 'loading' ? (
+          <div class="inline-hint" role="status">
+            <SpinnerIcon size={15} />
+            <span>正在读取打印机列表…</span>
+          </div>
+        ) : printers.items.length === 0 && printers.error === null ? (
           <div class="inline-hint">
             <RefreshIcon size={15} className="refresh-spin" />
             <Tooltip tip="请先在 CUPS 中配置打印机（容器内可用 JUST_PRINT_CUPS_PDF=1 添加 CUPS-PDF 调试打印机）；服务会自动重试。">

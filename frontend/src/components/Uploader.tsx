@@ -28,6 +28,7 @@ import {
 } from '../icons'
 import { defaultCreateKey } from '../idempotency'
 import { createNotice, useAppDispatch, useAppStateSelector, type UploadItem } from '../state'
+import { ConfirmDialog } from './ConfirmDialog'
 import { Tooltip } from './Tooltip'
 import './Uploader.css'
 
@@ -200,6 +201,7 @@ export function Uploader() {
   const formatsError = useAppStateSelector((state) => state.formatsError)
   const [dragging, setDragging] = useState(false)
   const [previewOpen, setPreviewOpen] = useState(true)
+  const [removeTarget, setRemoveTarget] = useState<UploadItem | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const uploadRunRef = useRef<UploadRun | null>(null)
   const previewControllerRef = useRef<AbortController | null>(null)
@@ -375,6 +377,12 @@ export function Uploader() {
     void loadPreview(item.id, item.result.id)
   }
 
+  function closePreview(): void {
+    previewControllerRef.current?.abort()
+    previewControllerRef.current = null
+    dispatch({ type: 'upload/preview-close' })
+  }
+
   async function handleUploadAll(): Promise<void> {
     if (busy) {
       return
@@ -489,7 +497,14 @@ export function Uploader() {
   }
 
   function cancelUpload(): void {
+    if (uploadRunRef.current === null) {
+      return
+    }
     cancelUploads()
+    dispatch({
+      type: 'notice/add',
+      notice: createNotice('info', '已取消上传，未完成的文件保留在列表中，可重新上传。'),
+    })
   }
 
   /** 移除一个文件；已上传的会顺带请求 DELETE /api/files/{id}。 */
@@ -775,7 +790,9 @@ export function Uploader() {
                         class="ghost ghost--sm ghost--icon tip"
                         data-tip={`移除 ${item.name}`}
                         aria-label={`移除 ${item.name}`}
-                        onClick={() => void handleRemove(item.id)}
+                        onClick={() => {
+                          setRemoveTarget(item)
+                        }}
                       >
                         <XIcon size={14} />
                       </button>
@@ -867,6 +884,15 @@ export function Uploader() {
             >
               {previewOpen ? <ChevronUpIcon size={14} /> : <ChevronDownIcon size={14} />}
             </button>
+            <button
+              type="button"
+              class="ghost ghost--sm ghost--icon tip"
+              data-tip="关闭预览"
+              aria-label="关闭预览"
+              onClick={closePreview}
+            >
+              <XIcon size={14} />
+            </button>
           </div>
           {previewOpen ? (
             preview.status === 'ready' && preview.url !== null ? (
@@ -878,7 +904,18 @@ export function Uploader() {
               />
             ) : preview.status === 'error' ? (
               <p class="uploader__preview-note" role="status">
-                {preview.error}
+                <AlertIcon size={15} />
+                <span>{preview.error}</span>
+                <button
+                  type="button"
+                  class="ghost ghost--sm"
+                  onClick={() => {
+                    void loadPreview(previewItem.id, preview.fileId)
+                  }}
+                >
+                  <RefreshIcon size={14} />
+                  重试预览
+                </button>
               </p>
             ) : (
               <p class="uploader__preview-note" role="status">
@@ -889,6 +926,40 @@ export function Uploader() {
           ) : null}
         </div>
       ) : null}
+
+      <ConfirmDialog
+        open={removeTarget !== null}
+        title="移除文件"
+        description={
+          removeTarget?.result !== null && removeTarget?.result !== undefined
+            ? '已上传的文件会同时从服务器删除，需要重新上传后才能打印。'
+            : '移除后需要重新选择该文件。'
+        }
+        confirmLabel="移除"
+        onConfirm={() => {
+          const target = removeTarget
+          setRemoveTarget(null)
+          if (target !== null) {
+            void handleRemove(target.id)
+          }
+        }}
+        onCancel={() => {
+          setRemoveTarget(null)
+        }}
+      >
+        {removeTarget !== null ? (
+          <dl class="confirm-summary">
+            <div class="confirm-summary__row">
+              <dt>文件</dt>
+              <dd>{removeTarget.name}</dd>
+            </div>
+            <div class="confirm-summary__row">
+              <dt>状态</dt>
+              <dd>{removeTarget.result !== null ? '已上传' : '尚未上传'}</dd>
+            </div>
+          </dl>
+        ) : null}
+      </ConfirmDialog>
     </section>
   )
 }

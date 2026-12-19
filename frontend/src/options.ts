@@ -261,6 +261,19 @@ export function isNumericOption(
   return spec.kind === 'integer'
 }
 
+/** 校验数字型选项；空值表示使用打印机默认，始终合法。 */
+export function optionInputError(spec: OptionSpec, value: string): string | null {
+  if (spec.kind !== 'integer' || value.trim() === '') {
+    return null
+  }
+  const trimmed = value.trim()
+  const parsed = /^-?\d+$/.test(trimmed) ? Number(trimmed) : Number.NaN
+  if (!Number.isSafeInteger(parsed) || parsed < spec.min || parsed > spec.max) {
+    return `请输入 ${spec.min}–${spec.max} 之间的整数。`
+  }
+  return null
+}
+
 /** 把提交值翻译为可读文案，用于确认对话框与任务详情。 */
 export function describeOptionValue(key: string, spec: OptionSpec, value: string): string {
   switch (spec.kind) {

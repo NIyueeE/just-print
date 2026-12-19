@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/preact'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/preact'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AppStateProvider } from '../state'
 import { Uploader, validateFile } from './Uploader'
@@ -80,6 +80,8 @@ describe('Uploader 文件选择', () => {
     expect(screen.getAllByText('report.pdf')).toHaveLength(1)
 
     fireEvent.click(screen.getByRole('button', { name: '移除 budget.xlsx' }))
+    const dialog = screen.getByRole('dialog', { name: '移除文件' })
+    fireEvent.click(within(dialog).getByRole('button', { name: '移除' }))
     expect(screen.queryByText('budget.xlsx')).not.toBeInTheDocument()
     expect(screen.getByText('已选择 1 个文件')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /上传并转换/ })).toBeEnabled()

@@ -341,11 +341,18 @@
 
 .uploader__preview-note {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--space-2);
   align-items: center;
   padding: var(--space-2) 0;
   color: var(--color-muted);
   font-size: var(--text-sm);
+}
+
+.uploader__preview-note > span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 @media (max-width: 640px) {

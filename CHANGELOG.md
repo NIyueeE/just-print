@@ -22,6 +22,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   metric; scope denials increment `authz_failures`.
 - `/readyz` caches its CUPS result for up to 1 second so unauthenticated probe
   bursts do not repeatedly query CUPS.
+- Frontend: numeric print options are validated in place and block submission
+  until corrected; removing a file, canceling a print job and clearing finished
+  jobs now ask for confirmation; print-job cancel shows an in-flight state.
+- Frontend: preview can be closed (aborting an in-flight fetch) or retried;
+  cancelling an upload reports that pending files were kept; the printer panel
+  distinguishes initial loading from an empty printer list; toast messages pause
+  auto-dismiss while hovered or focused; a skip link and a before-unload prompt
+  protect keyboard navigation and in-progress uploads/print submissions.
 
 ### Changed
 
@@ -30,6 +38,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The web login flow validates the token through `GET /api/auth`, rejects
   read-only tokens with an explanatory message, focuses the token input, and
   explains the minimum token length before sending a request.
+
+### Fixed
+
+- Closing the document preview now aborts its pending fetch instead of letting
+  the response reopen the preview later.
 
 ## [0.6.0] - 2026-12-18
 

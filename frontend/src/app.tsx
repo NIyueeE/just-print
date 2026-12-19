@@ -53,6 +53,17 @@ export function App() {
   const authMessage = useAppStateSelector((state) => state.authMessage)
   const formats = useAppStateSelector((state) => state.formats)
   const print = useAppStateSelector((state) => state.print)
+  const hasUnsavedWork = useAppStateSelector(
+    (state) =>
+      state.print.submitting ||
+      state.uploads.items.some(
+        (item) =>
+          item.phase === 'queued' ||
+          item.phase === 'uploading' ||
+          item.phase === 'converting' ||
+          (item.file !== null && item.result === null),
+      ),
+  )
 
   // 支持格式与大小上限完全来自 /api/formats（不再硬编码扩展名列表）。
   useEffect(() => {
@@ -82,6 +93,19 @@ export function App() {
     }
   }, [tokenValue, formats, dispatch, authGuard])
 
+  useEffect(() => {
+    if (!hasUnsavedWork) {
+      return
+    }
+    const warnBeforeLeave = (event: BeforeUnloadEvent): void => {
+      event.preventDefault()
+    }
+    window.addEventListener('beforeunload', warnBeforeLeave)
+    return () => {
+      window.removeEventListener('beforeunload', warnBeforeLeave)
+    }
+  }, [hasUnsavedWork])
+
   if (tokenValue === '') {
     return (
       <TokenGate
@@ -109,6 +133,9 @@ export function App() {
 
   return (
     <div class="app-shell">
+      <a class="skip-link" href="#main-content">
+        跳到主要内容
+      </a>
       <header class="app-header">
         <div class="brand">
           <span class="brand__logo" aria-hidden="true">
@@ -145,7 +172,7 @@ export function App() {
 
       <FlowProgress />
 
-      <main class="app-main">
+      <main class="app-main" id="main-content" tabIndex={-1}>
         <Uploader />
         <PrinterPanel />
         <JobList />
