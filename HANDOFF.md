@@ -18,11 +18,20 @@ something the next session needs to know.
 
 ## Current state (2026-12-19)
 
-- Release state: `v0.7.0` is being prepared from the current commits; the
-  release commit contains the version bump, the dated `CHANGELOG.md` section
-  and this handoff state. `v0.6.0` remains the previously published baseline
-  (tag `abe991b58ca4c60d3c5b7a9eb1cd050bcc2ffb13`, release workflow run
-  `50219036812`, GHCR `v0.6.0` and `latest` at that time).
+- Released baseline: `v0.7.0` (2026-12-19), released from tag commit
+  `229d7f9a91f19b9a740c17a607226d60341e369b`.
+  - Release workflow run `50436807559` passed checks, SBOM, image smoke/scan,
+    GHCR push, attestations and publish; the public release is
+    <https://github.com/NIyueeE/just-print/releases/tag/v0.7.0> with
+    `sbom.cdx.json` and `image-digest.txt`.
+  - GHCR `ghcr.io/niyuee/just-print` is public and has `v0.7.0` and `latest`
+    (image digest `sha256:b5963d8c562e3c14f37d5d91590d9e6cf8bd624c36e90823b9ca5697219e30b5`).
+  - CI run `50436581091` passed for the tagged commit.
+  - The first `v0.7.0` tag push failed the image smoke test because
+    `scripts/smoke.sh` still passed a short default token; the tag was deleted
+    and re-cut after fixing the default token (no public release was published
+    before the retry). The previous release `v0.6.0` remains recorded at tag
+    `abe991b58ca4c60d3c5b7a9eb1cd050bcc2ffb13`, workflow run `50219036812`.
 - v0.7.0 changes:
   - Access hardening: tokens are validated at startup (at least 32 visible
     ASCII characters, no internal whitespace, distinct values, fail-closed).
@@ -44,10 +53,9 @@ something the next session needs to know.
     submission in progress.
   - Deployment examples and README quick starts bind to `127.0.0.1:8080`;
     docs require a TLS reverse proxy before external exposure.
-- Validation before tagging: `just verify` and `just check` passed on this
-  state (`just check` includes the local pre-commit and pre-push gates).
-- After pushing the tag, record the release workflow run, release URL, GHCR
-  tags and CI result here (same pattern as the v0.6.0 record).
+- Validation before tagging: `just verify`, `just check` and the local
+  `just image` smoke test passed on this state (`just check` includes the local
+  pre-commit and pre-push gates).
 
 ## Decision log (why things are the way they are)
 
@@ -97,6 +105,10 @@ something the next session needs to know.
 - `/readyz` is unauthenticated, so its CUPS result is cached for up to 1 second
   (cache hits increment `readiness_cache_hits`); `ready_timeout` still bounds
   each real probe.
+- The runtime smoke script's fallback token must also meet the 32-character
+  minimum; it uses an obviously non-secret `dummy-smoke-token-...` value so both
+  the app and the local/CI smoke test stay fail-closed without weakening the
+  validation.
 - Frontend destructive actions use the existing `ConfirmDialog` rather than
   browser confirm; clearing finished jobs is local-list-only and the dialog
   states that CUPS history is unaffected. `beforeunload` is active only while
