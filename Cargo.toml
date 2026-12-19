@@ -11,7 +11,7 @@ categories = ["command-line-utilities", "web-programming"]
 [dependencies]
 axum = { version = "0.8.9", features = ["multipart", "json", "query", "matched-path"] }
 futures-util = "0.3"
-ipp = "7"
+ipp = "8"
 pulldown-cmark = "0.13"
 rmcp = { version = "3.6.0", features = ["server", "macros", "transport-streamable-http-server"] }
 schemars = "1.2"
