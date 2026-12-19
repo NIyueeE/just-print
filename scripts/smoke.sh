@@ -26,7 +26,8 @@ for arg in "$@"; do
 done
 
 IMAGE="${SMOKE_IMAGE:-${IMAGE:-just-print:smoke}}"
-TOKEN="${JUST_PRINT_TOKEN:-ci-smoke-test}"
+# 默认值只用于本地/CI 冒烟：至少 32 个可见 ASCII 字符，且不是凭证。
+TOKEN="${JUST_PRINT_TOKEN:-dummy-smoke-token-0123456789abcdef01234567}"
 PORT="${SMOKE_PORT:-18080}"
 APT_REFRESH="${APT_REFRESH:-local}"
 SOURCE_URL="${SOURCE_URL:-}"
